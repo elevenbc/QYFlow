@@ -1,7 +1,9 @@
 package com.qyflow.engine.nodes;
 
+import com.qyflow.engine.admission.AdmissionRejectedException;
 import com.qyflow.engine.graph.*;
 import com.qyflow.engine.runtime.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import java.util.*;
 import java.util.concurrent.*;
@@ -9,7 +11,15 @@ import java.util.concurrent.*;
 @Component
 public class AgentGraphNodeHandler implements NodeHandler {
     private final AgentToolRegistry registry;
-    public AgentGraphNodeHandler(AgentToolRegistry registry) { this.registry = registry; }
+    private final LlmNodeHandler model;
+
+    public AgentGraphNodeHandler(AgentToolRegistry registry) { this(registry, null); }
+
+    @Autowired
+    public AgentGraphNodeHandler(AgentToolRegistry registry, LlmNodeHandler model) {
+        this.registry = registry;
+        this.model = model;
+    }
     public NodeType supportedType() { return NodeType.AGENT_GRAPH; }
 
     @Override public NodeResult execute(NodeSpec node, NodeContext ctx) {
@@ -40,12 +50,19 @@ public class AgentGraphNodeHandler implements NodeHandler {
                 if (nextTool >= tools.size() || calls >= maxCalls || step == maxSteps) {
                     String answer = "Agent analysis: " + task + ". Evidence: " + trace.stream()
                             .map(item -> Objects.toString(item.get("observation"), "")).toList();
+                    TokenUsage usage = TokenUsage.ZERO;
+                    if (config.containsKey("model")) {
+                        var completion = model.generate(node, ctx, answer);
+                        answer = completion.content();
+                        usage = completion.usage();
+                    } else {
+                        ctx.emitToken(node.id(), answer);
+                    }
                     trace.add(Map.of("step", step, "thoughtSummary", "Synthesize observed evidence",
                             "tool", "", "args", Map.of(), "observation", answer));
-                    ctx.emitToken(node.id(), answer);
                     return new NodeResult(NodeStatus.SUCCEEDED, Map.of("output", answer, "content", answer,
                             "toolCalls", calls, "steps", step, "budgetLimited", nextTool < tools.size()),
-                            answer, TokenUsage.ZERO, null, trace, null);
+                            answer, usage, null, trace, null);
                 }
                 String tool = tools.get(nextTool);
                 Map<String, Object> args = new LinkedHashMap<>(Map.of("query", task, "text", task));
@@ -63,6 +80,8 @@ public class AgentGraphNodeHandler implements NodeHandler {
                 ctx.checkpoint(snapshot(trace, step, calls, nextTool));
             }
             return interrupted(trace, step, calls, nextTool, "Agent step budget exhausted");
+        } catch (AdmissionRejectedException | CancellationException ex) {
+            throw ex;
         } catch (Exception ex) {
             return interrupted(trace, step, calls, nextTool, Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()));
         }

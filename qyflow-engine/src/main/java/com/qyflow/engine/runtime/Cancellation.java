@@ -25,14 +25,15 @@ public final class Cancellation {
         return () -> {};
     }
 
-    public void cancel() {
+    public boolean cancel() {
         List<Runnable> pending;
         synchronized (hooks) {
-            if (!cancelled.compareAndSet(false, true)) return;
+            if (!cancelled.compareAndSet(false, true)) return false;
             pending = List.copyOf(hooks);
             hooks.clear();
         }
         pending.forEach(Cancellation::invoke);
+        return true;
     }
 
     private static void invoke(Runnable hook) {

@@ -32,6 +32,10 @@ public class RunHistoryRepository {
         return jdbc.query("SELECT * FROM wf_run_history ORDER BY created_at DESC, run_id LIMIT ?", this::read, limit);
     }
 
+    public boolean exists(String runId) {
+        return !jdbc.queryForList("SELECT run_id FROM wf_run_history WHERE run_id=?", String.class, runId).isEmpty();
+    }
+
     public RunSummary get(String runId) {
         return jdbc.query("SELECT * FROM wf_run_history WHERE run_id=?", this::read, runId).stream().findFirst()
                 .orElseThrow(() -> new NoSuchElementException("Run not found: " + runId));

@@ -35,3 +35,21 @@ CREATE TABLE IF NOT EXISTS wf_run_history (
     finished_at TIMESTAMP(3) NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS wf_usage_ledger (
+    call_id VARCHAR(191) PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    workflow_id VARCHAR(128) NOT NULL,
+    node_id VARCHAR(128) NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    model_pool VARCHAR(128) NOT NULL,
+    model_name VARCHAR(128) NOT NULL,
+    billing_period CHAR(10) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    prompt_tokens BIGINT NOT NULL DEFAULT 0,
+    completion_tokens BIGINT NOT NULL DEFAULT 0,
+    total_tokens BIGINT NOT NULL DEFAULT 0,
+    latency_ms BIGINT NOT NULL DEFAULT 0,
+    error_code VARCHAR(64),
+    created_at TIMESTAMP(3) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL
+);

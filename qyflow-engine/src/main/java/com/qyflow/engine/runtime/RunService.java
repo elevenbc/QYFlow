@@ -2,6 +2,8 @@ package com.qyflow.engine.runtime;
 
 import com.qyflow.engine.api.RunRequest;
 import com.qyflow.engine.graph.*;
+import com.qyflow.engine.nodes.GuardedModelExecutor;
+import com.qyflow.engine.revision.RevisionCacheService;
 import com.qyflow.engine.scheduler.DagScheduler;
 import com.qyflow.engine.storage.*;
 import com.qyflow.engine.streaming.*;
@@ -26,14 +28,18 @@ public class RunService {
     private final GraphCompiler compiler;
     private final DagScheduler scheduler;
     private final EngineExecutors pools;
+    private final RevisionCacheService revisions;
+    private final ClusterCancellationBus cancellation;
 
     public RunService(WorkflowRepository workflows, RunHistoryRepository history, GraphCompiler compiler,
-                      DagScheduler scheduler, EngineExecutors pools) {
+                      DagScheduler scheduler, EngineExecutors pools, RevisionCacheService revisions, ClusterCancellationBus cancellation) {
         this.workflows = workflows;
         this.history = history;
         this.compiler = compiler;
         this.scheduler = scheduler;
         this.pools = pools;
+        this.revisions = revisions;
+        this.cancellation = cancellation;
     }
 
     public Prepared prepare(RunRequest request) {
@@ -50,10 +56,15 @@ public class RunService {
             if (id.isBlank() || id.length() > 128) throw new IllegalArgumentException("Invalid inline workflow id");
         } else {
             if (request.workflowId() == null || request.workflowId().isBlank()) throw new IllegalArgumentException("workflowId is required");
-            var resolved = workflows.resolve(request.workflowId(), request.revision(), request.published());
-            plan = resolved.plan();
-            revision = resolved.revision();
             id = request.workflowId();
+            if (request.published() || request.revision() != null) {
+                var resolved = revisions.resolve(id, request.revision(), request.cacheMode());
+                plan = resolved.plan();
+                revision = resolved.revision();
+            } else {
+                plan = workflows.resolveDraft(id);
+                revision = 0;
+            }
         }
         return new Prepared(plan, revision, id, tenant, ImmutableValues.map(request.inputs()), scheduler.concurrency(request.concurrency()));
     }
@@ -63,11 +74,17 @@ public class RunService {
     }
 
     public Active submit(Prepared prepared, RunState state, int concurrency, Consumer<RunEvent> sink, Runnable onComplete) {
+        return submit(prepared, state, concurrency, sink, onComplete, pools.runExecutor);
+    }
+
+    private Active submit(Prepared prepared, RunState state, int concurrency, Consumer<RunEvent> sink,
+                          Runnable onComplete, Executor executor) {
         CompletableFuture<RunSummary> completion = new CompletableFuture<>();
         Active handle = new Active(state, completion);
+        Cancellation signal = cancellation.register(state);
         active.put(state.runId(), handle);
         try {
-            pools.runExecutor.execute(() -> {
+            executor.execute(() -> {
                 AtomicReference<RunEvent> terminal = new AtomicReference<>();
                 RunEvents events = new RunEvents(state.runId(), event -> {
                     switch (event.type()) {
@@ -76,7 +93,8 @@ public class RunService {
                     }
                 });
                 try {
-                    RunSummary summary = scheduler.execute(prepared.plan(), state, concurrency, events);
+                    RunSummary summary = scheduler.execute(prepared.plan(), state, concurrency, events,
+                            () -> cancellation.checkTombstone(state.runId()));
                     history.save(summary);
                     completion.complete(summary);
                 } catch (Exception ex) {
@@ -88,6 +106,7 @@ public class RunService {
                     completion.completeExceptionally(ex);
                 } finally {
                     active.remove(state.runId(), handle);
+                    cancellation.unregister(state.runId(), signal);
                     try {
                         // Once the terminal frame is visible, its history can already be queried.
                         if (terminal.get() != null) sink.accept(terminal.get());
@@ -96,13 +115,23 @@ public class RunService {
             });
         } catch (RejectedExecutionException ex) {
             active.remove(state.runId(), handle);
+            cancellation.unregister(state.runId(), signal);
             throw ex;
         }
         return handle;
     }
 
     public RunSummary execute(Prepared prepared, int concurrency) throws Exception {
-        Active handle = submit(prepared, newState(prepared), concurrency, event -> {}, () -> {});
+        return await(submit(prepared, newState(prepared), concurrency, event -> {}, () -> {}));
+    }
+
+    public Active submitLabRun(Prepared prepared, GuardedModelExecutor.Scope scope, Executor executor) {
+        var state = new RunState(UUID.randomUUID().toString(), prepared.workflowId(), prepared.revision(),
+                prepared.tenantId(), prepared.inputs(), scope);
+        return submit(prepared, state, prepared.concurrency(), event -> {}, () -> {}, executor);
+    }
+
+    private RunSummary await(Active handle) throws Exception {
         try { return handle.completion().get(); }
         catch (InterruptedException ex) {
             handle.state().cancel(CancelReason.USER_REQUESTED);
@@ -116,11 +145,14 @@ public class RunService {
 
     public boolean cancel(String id) {
         Active handle = active.get(id);
-        if (handle == null) {
+        if (handle != null) {
+            return handle.state().finishedAt() == null && cancellation.requestCancel(id);
+        }
+        if (!cancellation.redisEnabled()) {
             history.get(id);
             return false;
         }
-        return handle.state().cancel(CancelReason.USER_REQUESTED);
+        return !history.exists(id) && cancellation.requestCancel(id);
     }
 
     public Object get(String id) {

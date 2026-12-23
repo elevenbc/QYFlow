@@ -5,7 +5,11 @@ import java.util.*;
 
 public record NodeResult(NodeStatus status, Map<String, Object> outputs, String textOutput,
                          TokenUsage usage, Boolean branchResult, List<Map<String, Object>> trace,
-                         String errorMessage) {
+                         String errorMessage, String errorCode) {
+    public NodeResult(NodeStatus status, Map<String, Object> outputs, String textOutput, TokenUsage usage,
+                      Boolean branchResult, List<Map<String, Object>> trace, String errorMessage) {
+        this(status, outputs, textOutput, usage, branchResult, trace, errorMessage, null);
+    }
     public NodeResult {
         Objects.requireNonNull(status);
         outputs = ImmutableValues.map(outputs);

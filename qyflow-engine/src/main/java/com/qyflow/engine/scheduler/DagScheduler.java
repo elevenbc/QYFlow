@@ -1,5 +1,6 @@
 package com.qyflow.engine.scheduler;
 
+import com.qyflow.engine.admission.AdmissionRejectedException;
 import com.qyflow.engine.graph.*;
 import com.qyflow.engine.runtime.*;
 import com.qyflow.engine.streaming.RunEvents;
@@ -27,6 +28,12 @@ public class DagScheduler {
     public int concurrency(int requested) { return Math.max(1, Math.min(requested, properties.maxConcurrency())); }
 
     public RunSummary execute(CompiledPlan plan, RunState state, int requestedConcurrency, RunEvents events) {
+        return execute(plan, state, requestedConcurrency, events, () -> {});
+    }
+
+    public RunSummary execute(CompiledPlan plan, RunState state, int requestedConcurrency, RunEvents events,
+                              Runnable checkClusterCancellation) {
+        checkClusterCancellation.run();
         int concurrency = concurrency(requestedConcurrency);
         long runStart = System.nanoTime();
         AtomicLong firstToken = new AtomicLong(-1);
@@ -61,6 +68,8 @@ public class DagScheduler {
                         events.emit("node_skipped", id, Map.of("record", skipped));
                         resolveOutgoing(plan, id, skipped, edges, unresolved, activated, ready);
                     } else {
+                        checkClusterCancellation.run();
+                        scope.check();
                         NodeProgress progress = new NodeProgress(node);
                         Future<NodeExecutionRecord> future = completions.submit(() ->
                                 executeNode(progress, state, scope, events, runStart, firstToken));
@@ -77,8 +86,14 @@ public class DagScheduler {
                 running.remove(future);
                 acceptedNodes.increment();
                 if (record.status() == NodeStatus.SKIPPED) skippedNodes.increment();
-                events.emit(record.status() == NodeStatus.SKIPPED ? "node_skipped" : "node_end",
-                        record.nodeId(), Map.of("record", record));
+                Map<String, Object> payload = record.errorCode() == null ? Map.of("record", record)
+                        : Map.of("record", record, "errorCode", record.errorCode());
+                events.emit(record.status() == NodeStatus.SKIPPED ? "node_skipped" : "node_end", record.nodeId(), payload);
+                if (AdmissionRejectedException.ERROR_CODE.equals(record.errorCode())) {
+                    status = RunStatus.REJECTED;
+                    error = record.errorMessage();
+                    break;
+                }
                 resolveOutgoing(plan, record.nodeId(), record, edges, unresolved, activated, ready);
                 if (record.status() == NodeStatus.FAILED && plan.outgoing().get(record.nodeId()).stream()
                         .noneMatch(edge -> edge.kind() == EdgeKind.ON_ERROR)) {
@@ -127,17 +142,20 @@ public class DagScheduler {
                 total.promptTokens(), total.completionTokens(), timeline, output, error, state.startedAt(), state.finishedAt(), edges);
         switch (status) {
             case SUCCEEDED -> completedRuns.increment();
-            case FAILED -> failedRuns.increment();
+            case FAILED, REJECTED -> failedRuns.increment();
             case CANCELLED -> cancelledRuns.increment();
             default -> throw new IllegalStateException();
         }
         String terminal = switch (status) {
             case SUCCEEDED -> "run_end";
-            case FAILED -> "run_error";
+            case FAILED, REJECTED -> "run_error";
             case CANCELLED -> "run_cancelled";
             default -> throw new IllegalStateException();
         };
-        events.emit(terminal, null, Map.of("summary", summary));
+        Map<String, Object> payload = status == RunStatus.REJECTED
+                ? Map.of("summary", summary, "errorCode", AdmissionRejectedException.ERROR_CODE)
+                : Map.of("summary", summary);
+        events.emit(terminal, null, payload);
         return summary;
     }
 
@@ -216,7 +234,8 @@ public class DagScheduler {
             } catch (Exception ex) {
                 Throwable cause = ex instanceof ExecutionException && ex.getCause() != null ? ex.getCause() : ex;
                 ttft = attempt.close();
-                result = attempt.failure(Objects.toString(cause.getMessage(), cause.getClass().getSimpleName()));
+                String code = cause instanceof AdmissionRejectedException ? AdmissionRejectedException.ERROR_CODE : null;
+                result = attempt.failure(Objects.toString(cause.getMessage(), cause.getClass().getSimpleName()), code);
             } finally {
                 attempt.close();
                 cancellation.cancel();
@@ -224,7 +243,7 @@ public class DagScheduler {
                 pools.timedNodeExecutor.purge();
             }
             scope.check();
-            if (result.status() != NodeStatus.FAILED || attempts > retry.maxRetries()) break;
+            if (result.status() != NodeStatus.FAILED || result.errorCode() != null || attempts > retry.maxRetries()) break;
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retry.backoffMs());
             while (System.nanoTime() < deadline) {
                 scope.check();
@@ -303,11 +322,15 @@ public class DagScheduler {
             if (open && System.nanoTime() < deadline) snapshot = ImmutableValues.map(state);
         }
 
-        @SuppressWarnings("unchecked")
         synchronized NodeResult failure(String message) {
-            if (snapshot.isEmpty()) return NodeResult.failed(message);
+            return failure(message, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        synchronized NodeResult failure(String message, String errorCode) {
+            Map<String, Object> outputs = snapshot.isEmpty() ? Map.of() : Map.of("resumeState", snapshot);
             List<Map<String, Object>> trace = (List<Map<String, Object>>) snapshot.getOrDefault("trace", List.of());
-            return new NodeResult(NodeStatus.FAILED, Map.of("resumeState", snapshot), null, TokenUsage.ZERO, null, trace, message);
+            return new NodeResult(NodeStatus.FAILED, outputs, null, TokenUsage.ZERO, null, trace, message, errorCode);
         }
     }
 
