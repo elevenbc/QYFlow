@@ -19,23 +19,25 @@ QYFlow 是 Eleven23（[elevenbc](https://github.com/elevenbc)） 独立完成竞
 
 ## 主要功能点
 
-1. **可视化工作流编排与自然语言生成**。基于 React Flow 提供拖拽式画布，支持 6 类原生节点（`START`、`LLM`、`HTTP_TOOL`、`CONDITION`、`AGENT_GRAPH`、`END`）、条件/异常分支连线、DAG 环路与可达性校验、草稿保存与不可变版本发布，并支持通过自然语言一键生成可编辑工作流草案。
+1. **可视化工作流编排与自然语言生成**。基于 React Flow 提供拖拽式画布，支持 7 类原生节点（`START`、`LLM`、`HTTP_TOOL`、`CONDITION`、`AGENT_GRAPH`、`TTS_AUDIO`、`END`）、条件/异常分支连线、DAG 环路与可达性校验、草稿保存与不可变版本发布，并支持通过自然语言一键生成可编辑工作流草案。
 2. **统一 DAG 调度与原生 ReAct Agent**。串行与有界并行共用一套显式边状态机，支持多路扇出并发、严格单次合流、条件分支跳过、异常补偿降级以及节点级超时重试；内置原生 Java ReAct 智能体节点，支持工具白名单、步数/调用预算、审批与执行轨迹输出。
 3. **不可变修订与多级缓存**。工作流发布后生成不可变修订版本，支持 Caffeine 按 UTF-8 字节权重限容的本地 L1 缓存、可选 Redis L2 共享缓存以及同键并发单飞合并。
 4. **模型并发治理、主动取消与用量账本**。支持本地与 Redis Lua 两种模型准入模式，按模型池与租户双维度进行并发租约控制与心跳续租；支持运行时主动取消并中断上游模型流；通过 MySQL 幂等用量账本按调用尝试粒度记录 Token 消耗与结算状态。
 5. **有界单写 SSE 与四页 Studio 控制台**。引擎通过按帧数与字节数受限的单写队列输出实时流式事件并具备背压保护；Studio 提供 **工作流编排画布**、**实时运行监控**（动态节点状态、甘特时间轴、Token 流与 ReAct Trace）、**资源治理与账本** 以及 **并发性能实验台** 四个页面。
+6. **混合检查点与人机协作**。基于 LangGraph4j `BaseCheckpointSaver` SPI 将节点提交和终态写入 JDBC，Redis 增量缓存节点记录。支持审批暂停、断点续跑与 Time-Travel，复用已提交结果以避免重复调用模型和外部工具。
+7. **超拟人语音合成**。原生 `TTS_AUDIO` 支持 DashScope、OpenAI 兼容语音服务和免密钥的离线 WAV 试听，Studio 可直接播放与下载生成的音频。
 
 ## 系统架构
 
 ```mermaid
 flowchart LR
     S["QYFlow Studio<br/>React 18 · React Flow"] -->|"HTTP / SSE"| E["QYFlow Engine<br/>Java 21 · Spring Boot 3.5"]
-    E <--> D[("MySQL 8<br/>工作流修订 / 运行历史 / 用量账本")]
-    E <--> R[("Redis<br/>L2 缓存 / Lua 并发准入 / 取消通知")]
-    E --> M["OpenAI 兼容模型 / 内置本地演示模型"]
+    E <--> D[("MySQL 8<br/>工作流修订 / 运行历史 / 检查点 / 用量账本")]
+    E <--> R[("Redis<br/>L2 缓存 / 检查点节点 Hash / Lua 并发准入 / 取消通知")]
+    E --> M["模型与 TTS 服务 / 内置本地演示"]
 ```
 
-> 引擎本身为无状态 Java 服务，本地演示单实例即可运行，生产环境也可横向部署多个实例共享同一套 MySQL 与 Redis。
+> 本地演示单实例即可运行，生产环境可横向部署多个引擎实例共享同一套 MySQL 与 Redis。试听音频使用实例内限容缓存。
 
 ### 多 Agent 并行编排示例
 
@@ -54,7 +56,7 @@ flowchart LR
 
 正常路径下多路 Agent 并行执行，未触发的异常补偿边自动标为 `SKIPPED`，汇总节点在所有入边状态确定后严格执行一次。
 
-## 30 秒本地一键演示
+## 本地一键演示
 
 准备 JDK 21、Maven（首次打包需要）和 Node.js 20，无需安装 MySQL、Redis 或模型密钥，一键启动 H2 引擎与 React Flow Studio 并自动打开浏览器：
 
@@ -72,7 +74,7 @@ flowchart LR
 chmod +x start-demo.sh && ./start-demo.sh
 ```
 
-也可以用 `make dev-h2` 启动。进入 Studio 后内置 **6 个开箱即用的业务场景工作流**，选中任意工作流点击「立即运行 →」即可自动带入对应示例输入：
+也可以用 `make dev-h2` 启动。进入 Studio 后内置 **7 个开箱即用的业务场景工作流**，选中任意工作流点击「立即运行 →」即可自动带入对应示例输入：
 
 | 演示工作流 | 节点数 | 功能展示说明 |
 | --- | ---: | --- |
@@ -81,7 +83,10 @@ chmod +x start-demo.sh && ./start-demo.sh
 | **生产故障并行排查与应急响应** | 11 | 指标拉取 + 日志分析（含降级） + ReAct 变更溯源 3 路并行 → 根因定级 → P0 告警升级分流 |
 | **企业级 PR 四路并行代码评审** | 9 | Diff 拉取 + 安全审计 + 并发性能 + 架构规范 4 路并行评审 → 合入拦截门禁 |
 | **菱形并发 + 异常补偿 DAG** | 6 | 展示 `failA=true` 异常补偿边触发与合流节点单次执行 |
-| **受控 ReAct Agent 智能体** | 5 | 展示原生 Java ReAct 工具调用轨迹与质量门条件分支 |
+| **受控 ReAct Agent 智能体** | 5 | 展示工具调用轨迹、质量门条件分支与审批暂停恢复 |
+| **AI 播客创作与超拟人语音合成** | 7 | 并行资料与金句提炼 → 口播稿改写 → 音频合成与节目简介 |
+
+在 ReAct 演示运行输入中加入 `"requireApproval": true, "approved": false` 可触发等待审批，在检查点面板提交 `{"approved": true}` 即可恢复。播客演示默认生成离线试听音频，选择云端语音服务并配置 `TTS_API_KEY` 或节点 API Key 即可使用真实语音合成。
 
 ## Docker Compose 部署
 
@@ -101,5 +106,5 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
 | `qyflow-engine/` | Java 21 / Spring Boot 引擎核心（DAG 调度、节点执行器、模型治理、SSE、存储与测试） |
 | `qyflow-studio/` | React 18 + React Flow 可视化工作台 |
 | [deploy/](deploy/) | Docker 镜像构建、Nginx 配置与 Docker Compose |
-| [系统架构](docs/architecture.md) | 边状态机、缓存、并发准入、账本与取消设计说明 |
+| [系统架构](docs/architecture.md) | 边状态机、混合检查点、语音合成、缓存、并发准入、账本与取消设计说明 |
 | [LICENSE](LICENSE) | MIT · Copyright © 2026 Eleven23 |

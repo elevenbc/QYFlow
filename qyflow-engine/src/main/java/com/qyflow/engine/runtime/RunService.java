@@ -1,6 +1,8 @@
 package com.qyflow.engine.runtime;
 
 import com.qyflow.engine.api.RunRequest;
+import com.qyflow.engine.api.ResumeRequest;
+import com.qyflow.engine.checkpoint.*;
 import com.qyflow.engine.graph.*;
 import com.qyflow.engine.nodes.GuardedModelExecutor;
 import com.qyflow.engine.revision.RevisionCacheService;
@@ -20,7 +22,12 @@ import java.util.function.*;
 public class RunService {
     private static final Logger log = LoggerFactory.getLogger(RunService.class);
     public record Prepared(CompiledPlan plan, int revision, String workflowId, String tenantId,
-                           Map<String, Object> inputs, int concurrency) {}
+                           Map<String, Object> inputs, int concurrency, CheckpointSnapshot checkpoint) {
+        public Prepared(CompiledPlan plan, int revision, String workflowId, String tenantId,
+                        Map<String, Object> inputs, int concurrency) {
+            this(plan, revision, workflowId, tenantId, inputs, concurrency, null);
+        }
+    }
     public record Active(RunState state, CompletableFuture<RunSummary> completion) {}
     private final Map<String, Active> active = new ConcurrentHashMap<>();
     private final WorkflowRepository workflows;
@@ -30,9 +37,11 @@ public class RunService {
     private final EngineExecutors pools;
     private final RevisionCacheService revisions;
     private final ClusterCancellationBus cancellation;
+    private final CheckpointService checkpoints;
 
     public RunService(WorkflowRepository workflows, RunHistoryRepository history, GraphCompiler compiler,
-                      DagScheduler scheduler, EngineExecutors pools, RevisionCacheService revisions, ClusterCancellationBus cancellation) {
+                      DagScheduler scheduler, EngineExecutors pools, RevisionCacheService revisions, ClusterCancellationBus cancellation,
+                      CheckpointService checkpoints) {
         this.workflows = workflows;
         this.history = history;
         this.compiler = compiler;
@@ -40,6 +49,7 @@ public class RunService {
         this.pools = pools;
         this.revisions = revisions;
         this.cancellation = cancellation;
+        this.checkpoints = checkpoints;
     }
 
     public Prepared prepare(RunRequest request) {
@@ -66,11 +76,40 @@ public class RunService {
                 revision = 0;
             }
         }
-        return new Prepared(plan, revision, id, tenant, ImmutableValues.map(request.inputs()), scheduler.concurrency(request.concurrency()));
+        return new Prepared(plan, revision, id, tenant, ImmutableValues.map(request.inputs()), scheduler.concurrency(request.concurrency()), null);
+    }
+
+    public List<CheckpointSummary> checkpoints(String runId) { return checkpoints.list(runId); }
+
+    public Prepared resume(String runId, ResumeRequest request) {
+        if (request == null) throw new IllegalArgumentException("Resume request is required");
+        CheckpointSnapshot snapshot = checkpoints.load(runId, request.checkpointId());
+        var summary = snapshot.summary();
+        CompiledPlan plan;
+        if (summary.revision() == 0) {
+            try { plan = workflows.resolveDraft(summary.workflowId()); }
+            catch (NoSuchElementException ex) {
+                throw new IllegalArgumentException("Draft or inline workflow cannot be resumed without a saved draft: " + summary.workflowId());
+            }
+            if (!plan.nodes().keySet().containsAll(snapshot.nodes().keySet())
+                    || !new HashSet<>(plan.spec().edges().stream().map(EdgeSpec::id).toList()).equals(snapshot.edges().keySet())) {
+                throw new IllegalArgumentException("Draft graph has changed since the checkpoint");
+            }
+        } else {
+            plan = revisions.resolve(summary.workflowId(), summary.revision(), null).plan();
+        }
+        Map<String, Object> inputs = new LinkedHashMap<>(snapshot.inputs());
+        if (request.patchInputs() != null) inputs.putAll(request.patchInputs());
+        int concurrency = request.maxConcurrency() == null ? snapshot.maxConcurrency() : request.maxConcurrency();
+        if (concurrency < 1) throw new IllegalArgumentException("maxConcurrency must be positive");
+        // Every resume creates a fresh child run, including requests with forkNewRun=false.
+        return new Prepared(plan, summary.revision(), summary.workflowId(), snapshot.tenantId(),
+                ImmutableValues.map(inputs), scheduler.concurrency(concurrency), snapshot);
     }
 
     public RunState newState(Prepared prepared) {
-        return new RunState(UUID.randomUUID().toString(), prepared.workflowId(), prepared.revision(), prepared.tenantId(), prepared.inputs());
+        return new RunState(UUID.randomUUID().toString(), prepared.workflowId(), prepared.revision(), prepared.tenantId(),
+                prepared.inputs(), null, prepared.checkpoint());
     }
 
     public Active submit(Prepared prepared, RunState state, int concurrency, Consumer<RunEvent> sink, Runnable onComplete) {
@@ -88,7 +127,7 @@ public class RunService {
                 AtomicReference<RunEvent> terminal = new AtomicReference<>();
                 RunEvents events = new RunEvents(state.runId(), event -> {
                     switch (event.type()) {
-                        case "run_end", "run_error", "run_cancelled" -> terminal.set(event);
+                        case "run_end", "run_error", "run_cancelled", "run_paused" -> terminal.set(event);
                         default -> sink.accept(event);
                     }
                 });
@@ -160,9 +199,14 @@ public class RunService {
         if (handle == null) return history.get(id);
         RunState state = handle.state();
         if (handle.completion().isDone() && !handle.completion().isCompletedExceptionally()) return handle.completion().join();
-        return Map.of("runId", state.runId(), "workflowId", state.workflowId(), "revision", state.revision(),
+        Map<String, Object> metadata = new LinkedHashMap<>(Map.of("runId", state.runId(), "workflowId", state.workflowId(), "revision", state.revision(),
                 "tenantId", state.tenantId(), "status", state.cancelled() ? "CANCELLING" : "RUNNING",
-                "createdAt", state.startedAt(), "timeline", state.outputs().values());
+                "createdAt", state.startedAt(), "timeline", state.outputs().values()));
+        if (state.parentRunId() != null) {
+            metadata.put("parentRunId", state.parentRunId());
+            metadata.put("resumedFromCheckpointId", state.resumedFromCheckpointId());
+        }
+        return metadata;
     }
 
     public int activeCount() { return active.size(); }

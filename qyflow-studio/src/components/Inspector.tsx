@@ -82,6 +82,32 @@ function NodeInspector({ node, update }: { node: NodeSpec; update: (node: NodeSp
         onChange={value => setConfig('tools', value)} />
       <label className="check"><input type="checkbox" checked={node.config.requireApproval === true}
         onChange={event => setConfig('requireApproval', event.target.checked)} />需要审批</label>
+      <small className="text-slate-500">启用后，运行输入 approved 为 true 时继续工具调用。</small>
+    </>}
+    {node.type === 'TTS_AUDIO' && <>
+      {textField('text', '口播文本 · text', 4)}
+      <Field label="语音服务"><select className="input" value={String(node.config.provider ?? 'mock')}
+        onChange={event => {
+          const provider = event.target.value
+          update({ ...node, config: { ...node.config, provider, voice: provider === 'openai' ? 'alloy' : 'Cherry',
+            format: provider === 'openai' ? 'mp3' : 'wav' } })
+        }}><option value="mock">Mock · 离线试听</option><option value="dashscope">DashScope · Qwen</option>
+        <option value="openai">OpenAI 兼容</option></select></Field>
+      <Field label="音色 · voice"><input className="input" list="tts-voices" value={String(node.config.voice ?? 'Cherry')}
+        onChange={event => setConfig('voice', event.target.value)} />
+        <datalist id="tts-voices">
+          <option value="Cherry">温柔女声</option><option value="Ethan">沉稳男声</option>
+          <option value="Serena">播客女主播</option><option value="alloy">Alloy</option><option value="nova">Nova</option>
+        </datalist></Field>
+      <div className="form-pair">
+        <Field label="语速"><input className="input mono" type="number" min={0.5} max={2} step={0.1}
+          value={Number(node.config.speed ?? 1)} onChange={event => setConfig('speed', event.target.value === '' ? undefined : event.target.valueAsNumber)} /></Field>
+        <Field label="格式"><select className="input mono" value={String(node.config.format ?? 'wav')}
+          onChange={event => setConfig('format', event.target.value)}><option value="wav">WAV</option><option value="mp3">MP3</option></select></Field>
+      </div>
+      {textField('endpoint', '服务 Endpoint')}
+      <Field label="API Key"><input className="input mono" type="password" value={String(node.config.apiKey ?? '')}
+        placeholder="TTS_API_KEY" onChange={event => setConfig('apiKey', event.target.value || undefined)} /></Field>
     </>}
     {node.type === 'END' && (node.config.template !== undefined && typeof node.config.template !== 'string'
       ? <JsonEditor label="输出模板 · template" value={node.config.template} onChange={value => setConfig('template', value)} />

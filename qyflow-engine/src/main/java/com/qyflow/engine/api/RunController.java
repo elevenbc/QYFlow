@@ -1,6 +1,7 @@
 package com.qyflow.engine.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qyflow.engine.checkpoint.CheckpointSummary;
 import com.qyflow.engine.runtime.*;
 import com.qyflow.engine.storage.RunHistoryRepository;
 import com.qyflow.engine.streaming.BoundedSseChannel;
@@ -31,7 +32,19 @@ public class RunController {
 
     @PostMapping(value = "/stream")
     public ResponseEntity<SseEmitter> stream(@RequestBody RunRequest request, HttpServletRequest servletRequest) {
-        RunService.Prepared prepared = runs.prepare(request);
+        return streamPrepared(runs.prepare(request), servletRequest);
+    }
+
+    @GetMapping("/{runId}/checkpoints")
+    public List<CheckpointSummary> checkpoints(@PathVariable String runId) { return runs.checkpoints(runId); }
+
+    @PostMapping("/{runId}/resume")
+    public ResponseEntity<SseEmitter> resume(@PathVariable String runId, @RequestBody ResumeRequest request,
+                                             HttpServletRequest servletRequest) {
+        return streamPrepared(runs.resume(runId, request), servletRequest);
+    }
+
+    private ResponseEntity<SseEmitter> streamPrepared(RunService.Prepared prepared, HttpServletRequest servletRequest) {
         RunState state = runs.newState(prepared);
         SseEmitter emitter = new SseEmitter(0L);
         BoundedSseChannel channel = new BoundedSseChannel(mapper, pools.writerExecutor, BoundedSseChannel.emitterWriter(emitter),
@@ -42,8 +55,10 @@ public class RunController {
         // Admission is synchronous. Spring opens the SSE response only after successful submission.
         runs.submit(prepared, state, prepared.concurrency(), channel, channel::finish);
         servletRequest.setAttribute(CHANNEL_ATTRIBUTE, channel);
-        return ResponseEntity.ok().header("X-Run-Id", state.runId()).header("Cache-Control", "no-cache")
-                .contentType(MediaType.TEXT_EVENT_STREAM).body(emitter);
+        var response = ResponseEntity.ok().header("X-Run-Id", state.runId()).header("Cache-Control", "no-cache");
+        if (state.parentRunId() != null) response.header("X-Parent-Run-Id", state.parentRunId())
+                .header("X-Resumed-From-Checkpoint-Id", state.resumedFromCheckpointId());
+        return response.contentType(MediaType.TEXT_EVENT_STREAM).body(emitter);
     }
 
     @PostMapping("/{runId}/cancel")

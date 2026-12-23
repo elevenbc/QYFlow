@@ -1,4 +1,4 @@
-import { Bot, BrainCircuit, Flag, GitBranch, Globe2, Play } from 'lucide-react'
+import { Bot, BrainCircuit, Flag, GitBranch, Globe2, Play, Volume2 } from 'lucide-react'
 import type { EdgeKind, JsonObject, NodeSpec, NodeType, WorkflowSpec } from './contracts'
 
 export const nodeAppearance = {
@@ -7,6 +7,7 @@ export const nodeAppearance = {
   HTTP_TOOL: { label: 'HTTP 工具', icon: Globe2, accent: '#0284a8', soft: '#e0f6fc' },
   CONDITION: { label: '条件分支', icon: GitBranch, accent: '#b46a08', soft: '#fff4dd' },
   AGENT_GRAPH: { label: 'ReAct 智能体', icon: Bot, accent: '#7c3aed', soft: '#f3ebff' },
+  TTS_AUDIO: { label: '超拟人语音', icon: Volume2, accent: '#be185d', soft: '#fce7f3' },
   END: { label: '结束', icon: Flag, accent: '#475569', soft: '#edf1f6' },
 } satisfies Record<NodeType, { label: string; icon: typeof Play; accent: string; soft: string }>
 
@@ -24,6 +25,7 @@ const defaults: Record<NodeType, JsonObject> = {
   HTTP_TOOL: { url: 'mock-tool://research', method: 'GET' },
   CONDITION: { expression: { left: '{{inputs.approved}}', operator: 'equals', right: true } },
   AGENT_GRAPH: { task: '{{inputs.topic}}', maxSteps: 5, maxToolCalls: 3, tools: ['search', 'risk_check'] },
+  TTS_AUDIO: { text: '{{inputs.topic}}', provider: 'mock', voice: 'Cherry', speed: 1, format: 'wav' },
   END: { template: '{{inputs.topic}}' },
 }
 

@@ -6,9 +6,9 @@ QYFlow 将工作流定义、单次运行状态和模型调用账本分别持久�
 flowchart LR
     UI["Studio / HTTP 客户端"] --> A["Engine A"]
     UI --> B["Engine B"]
-    A <--> DB[("MySQL · DSL 修订 / 运行历史 / 账本")]
+    A <--> DB[("MySQL · DSL 修订 / 运行历史 / 检查点 / 账本")]
     B <--> DB
-    A <--> R[("Redis · L2 / Lua 租约 / 取消总线")]
+    A <--> R[("Redis · L2 / 检查点 Hash / Lua 租约 / 取消总线")]
     B <--> R
     A --> M["OpenAI 兼容 SSE 上游"]
     B --> M
@@ -33,6 +33,26 @@ stateDiagram-v2
 ```
 
 原生 `AGENT_GRAPH` 节点在同一运行时承载工具白名单、步骤与调用预算、审批检查以及带轨迹的检查点。模型调用和普通 LLM 节点走同一准入与记账路径。压测中的 Agent 各执行一次模型综合，固定调用次数便于比较调度。
+
+## LangGraph4j 混合检查点、审批与 Time-Travel
+
+`HybridCheckpointSaver` 实现 LangGraph4j Core 1.6.0 的 `BaseCheckpointSaver`（`put`、`get`、`list`、`release`）。`CheckpointService` 将 `runId` 映射为 `RunnableConfig.threadId`，将输入、已接受节点记录和边状态映射为 `Checkpoint`。协调器在每次节点记录提交和出边决议之后写入不可变的 `wf_run_checkpoint`，终态单独追加检查点。每个运行内的 step 单调递增，父检查点标识连接审计链。
+
+启用 Redis 时，每次提交仅将当前节点记录写入 `qyflow:ckpt:v1:{runId}:nodes` Hash，并更新 `qyflow:ckpt:v1:{runId}:meta` 最新指针及状态，TTL 为 24 小时。JDBC 保留完整快照并负责精确历史读取，Redis 不可用时继续通过 JDBC 恢复。
+
+当 Agent 需要审批时，`APPROVAL_REQUIRED` 触发 `PAUSED`，调度器取消在途兄弟节点并保存工具调用位置、步骤与 Trace。历史落库后发送 `run_paused`，携带运行摘要、检查点和暂停节点标识。
+
+- `GET /api/v1/runs/{runId}/checkpoints` 查询按 step 排序的检查点摘要。
+- `POST /api/v1/runs/{runId}/resume` 接受可选 `checkpointId`、`patchInputs`、`maxConcurrency` 与 `forkNewRun`。每次恢复均创建子运行，保留 `parentRunId`、`resumedFromCheckpointId`，按原发布修订执行；修订为 0 时尝试当前已保存草稿，无法匹配则返回错误。
+- 已提交的成功和跳过节点由协调器恢复记录及出边决议，发布 `node_replayed`，无需再次执行 Handler。失败或中断节点重新调度，Agent 从已保存的工具索引继续。选取较早检查点即可运行新的下游路径。每个子运行的 Token 汇总反映新执行的节点用量。
+
+## 原生语音合成与播客 Demo
+
+`TTS_AUDIO` 将模板解析后的文本提交给 OpenAI 兼容 `/v1/audio/speech` 或 DashScope Qwen TTS 服务，请求与音频下载均绑定取消信号。支持配置音色、语速、格式、端点和密钥，可通过 `TTS_API_KEY` 提供默认密钥。离线模式生成 PCM 16-bit 22050 Hz 单声道 WAV 节奏试听音频。云端输出保留实际 WAV/MP3 编码。
+
+`AudioAssetStore` 使用进程内限容 LRU 保存音频与元数据（最多 64 项 / 64 MiB）。`GET /api/v1/audio/{audioId}` 支持 HTTP Range 和可选 `download=true`，Studio 在输出面板提供试听及下载。缓存淘汰或实例重启后音频资源可能不可用。
+
+内置 `demo-ai-podcast-studio` 由并行背景资料与金句 Agent、合流口播稿 Agent、语音合成与节目简介 Agent 组成，最终输出稿件、音频 URL 和简介。
 
 ## Caffeine / Redis 不可变修订缓存
 

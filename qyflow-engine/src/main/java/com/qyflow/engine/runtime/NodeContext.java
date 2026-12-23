@@ -35,6 +35,10 @@ public final class NodeContext {
     public GuardedModelExecutor.Scope modelScope() { return state.modelScope(); }
     public int attemptId() { return attemptId; }
     public Map<String, Object> inputs() { return inputs; }
+    public Optional<Map<String, Object>> pendingResumeState(String nodeId) {
+        return state.resumeCheckpoint() == null ? Optional.empty()
+                : Optional.ofNullable(state.resumeCheckpoint().pendingResume().get(nodeId));
+    }
     public TemplateResolver templates() { return templates; }
     public Cancellation cancellation() { return cancellation; }
     public void checkCancelled() { cancellation.check(); }

@@ -1,7 +1,7 @@
 export type Json = string | number | boolean | null | Json[] | JsonObject
 export interface JsonObject { [key: string]: Json }
 
-export const nodeTypes = ['START', 'LLM', 'HTTP_TOOL', 'CONDITION', 'AGENT_GRAPH', 'END'] as const
+export const nodeTypes = ['START', 'LLM', 'HTTP_TOOL', 'CONDITION', 'AGENT_GRAPH', 'TTS_AUDIO', 'END'] as const
 export type NodeType = typeof nodeTypes[number]
 export const edgeKinds = ['NORMAL', 'TRUE_BRANCH', 'FALSE_BRANCH', 'ON_ERROR'] as const
 export type EdgeKind = typeof edgeKinds[number]
@@ -54,9 +54,9 @@ export interface RunRequest {
   inlineSpec?: WorkflowSpec | null
   cacheMode?: CacheMode | null
 }
-export type RunStatus = 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'REJECTED' | 'CANCELLED'
+export type RunStatus = 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'REJECTED' | 'CANCELLED' | 'PAUSED'
 export type NodeStatus = 'SUCCEEDED' | 'FAILED' | 'SKIPPED'
-export type DisplayNodeStatus = NodeStatus | 'PENDING' | 'RUNNING'
+export type DisplayNodeStatus = NodeStatus | 'PENDING' | 'RUNNING' | 'REPLAYED'
 export type ExecutionMode = 'SERIAL' | 'PARALLEL'
 export interface TokenUsage { promptTokens: number; completionTokens: number }
 export interface NodeExecutionRecord {
@@ -94,6 +94,26 @@ export interface RunSummary {
   createdAt: string
   finishedAt: string
   edgeStates: Record<string, EdgeState>
+  parentRunId?: string | null
+  resumedFromCheckpointId?: string | null
+  replayedNodeIds?: string[]
+}
+export interface CheckpointSummary {
+  checkpointId: string
+  parentCheckpointId: string | null
+  step: number
+  workflowId: string
+  revision: number
+  cursorNodeId: string | null
+  status: RunStatus | 'COMPLETED'
+  completedNodeCount: number
+  createdAt: string
+}
+export interface ResumeRequest {
+  checkpointId?: string | null
+  patchInputs?: JsonObject
+  maxConcurrency?: number
+  forkNewRun?: boolean
 }
 export type ActiveRun = Pick<RunSummary, 'runId' | 'workflowId' | 'revision' | 'tenantId' | 'createdAt' | 'timeline'> & {
   status: 'RUNNING' | 'CANCELLING'
@@ -109,12 +129,14 @@ type EventOf<T extends string, N extends string | null, P> = {
   timestampMs: number
 }
 export type RunEvent =
-  | EventOf<'run_start', null, Pick<RunSummary, 'workflowId' | 'revision' | 'maxConcurrency' | 'executionMode'>>
+  | EventOf<'run_start', null, Pick<RunSummary, 'workflowId' | 'revision' | 'maxConcurrency' | 'executionMode' | 'parentRunId' | 'resumedFromCheckpointId'>>
   | EventOf<'node_start', string, { name: string; nodeType: NodeType }>
   | EventOf<'node_token', string, { delta: string; attemptId: number }>
   | EventOf<'node_end' | 'node_skipped', string, { record: NodeExecutionRecord; errorCode?: string }>
-  | EventOf<'run_end' | 'run_cancelled', null, { summary: RunSummary }>
-  | EventOf<'run_error', null, { summary: RunSummary; errorCode?: string } | { errorMessage: string }>
+  | EventOf<'node_replayed', string, { record: NodeExecutionRecord; replayedFromCheckpointId: string }>
+  | EventOf<'run_end' | 'run_cancelled', null, { summary: RunSummary; checkpointId?: string }>
+  | EventOf<'run_paused', null, { summary: RunSummary; checkpointId: string; pausedNodeId: string }>
+  | EventOf<'run_error', null, { summary: RunSummary; checkpointId?: string; errorCode?: string } | { errorMessage: string }>
 
 export const ledgerStatuses = ['SETTLED', 'IN_FLIGHT', 'RELEASED', 'PENDING_RECONCILE'] as const
 export type LedgerStatus = typeof ledgerStatuses[number]

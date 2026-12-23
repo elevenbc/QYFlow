@@ -1,6 +1,6 @@
 import type {
   AdmissionOverview, BurstRequest, BurstResult, CacheComparison, CacheRequest, CancelResult,
-  Comparison, Draft, DraftRequest, GovernanceOverview, LedgerRow, LedgerStatus, LimitsUpdate,
+  CheckpointSummary, Comparison, Draft, DraftRequest, GovernanceOverview, LedgerRow, LedgerStatus, LimitsUpdate, ResumeRequest,
   Revision, RunDetails, RunEvent, RunRequest, RunSummary, Validation, WorkflowDetails,
   WorkflowMetadata, WorkflowSpec,
 } from './contracts'
@@ -48,6 +48,7 @@ export const api = {
   validate: (spec: WorkflowSpec) => request<Validation>('/orchestrator/validate', jsonInit('POST', spec)),
   runs: () => request<RunSummary[]>('/runs'),
   run: (runId: string) => request<RunDetails>('/runs/' + id(runId)),
+  checkpoints: (runId: string) => request<CheckpointSummary[]>('/runs/' + id(runId) + '/checkpoints'),
   cancel: (runId: string) => request<CancelResult>('/runs/' + id(runId) + '/cancel', jsonInit('POST')),
   overview: () => request<GovernanceOverview>('/governance/overview'),
   ledger: (filters: { status: LedgerStatus | 'ALL'; tenantId: string; modelPool: string }) => {
@@ -103,7 +104,22 @@ export async function readRunEvents(stream: ReadableStream<Uint8Array>, onEvent:
 export async function streamRun(
   body: RunRequest, signal: AbortSignal, onOpen: (runId: string) => void, onEvent: (event: RunEvent) => void,
 ) {
-  const response = await checkedFetch('/runs/stream', {
+  return stream('/runs/stream', body, signal, onOpen, onEvent)
+}
+
+export async function streamResume(
+  runId: string, body: ResumeRequest, signal: AbortSignal, onOpen: (runId: string) => void, onEvent: (event: RunEvent) => void,
+) {
+  return stream('/runs/' + id(runId) + '/resume', body, signal, onOpen, onEvent)
+}
+
+export function audioAssetUrl(url: string) {
+  return url.startsWith('/api/v1/') ? path(url.slice('/api/v1'.length)) : url
+}
+
+async function stream(route: string, body: RunRequest | ResumeRequest, signal: AbortSignal,
+  onOpen: (runId: string) => void, onEvent: (event: RunEvent) => void) {
+  const response = await checkedFetch(route, {
     ...jsonInit('POST', body), signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
   })

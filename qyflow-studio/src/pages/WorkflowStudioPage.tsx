@@ -16,6 +16,7 @@ const examples = [
   '构建一个三路并行的 AI 投研分析工作流：技术、风险、市场三个 Agent 并行分析后汇总报告',
   '构建一个带异常补偿分支的菱形并发审批工作流',
   '构建一个受控 ReAct 工具调用智能体',
+  '构建一个 AI 播客创作工作流：先并行提炼资料与金句，再改写口播稿并用超拟人语音合成输出音频',
 ]
 
 function DraftDrawer({ onClose, onApply }: { onClose: () => void; onApply: (draft: Draft) => void }) {

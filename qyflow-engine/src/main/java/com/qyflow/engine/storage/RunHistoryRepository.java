@@ -9,7 +9,8 @@ import java.util.*;
 
 @Repository
 public class RunHistoryRepository {
-    public record Timeline(List<NodeExecutionRecord> timeline, Map<String, EdgeState> edgeStates) {}
+    public record Timeline(List<NodeExecutionRecord> timeline, Map<String, EdgeState> edgeStates,
+                           String parentRunId, String resumedFromCheckpointId, Set<String> replayedNodeIds) {}
     private final JdbcTemplate jdbc;
     private final JsonCodec json;
     public RunHistoryRepository(JdbcTemplate jdbc, JsonCodec json) {
@@ -24,7 +25,8 @@ public class RunHistoryRepository {
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, run.runId(), run.workflowId(), run.revision(), run.tenantId(), run.executionMode(), run.maxConcurrency(),
                 run.status().name(), run.ttftMs(), run.durationMs(), run.totalPromptTokens(), run.totalCompletionTokens(),
-                json.write(new Timeline(run.timeline(), run.edgeStates())), run.outputText(), run.errorMessage(),
+                json.write(new Timeline(run.timeline(), run.edgeStates(), run.parentRunId(),
+                        run.resumedFromCheckpointId(), run.replayedNodeIds())), run.outputText(), run.errorMessage(),
                 Timestamp.from(run.createdAt()), Timestamp.from(run.finishedAt()));
     }
 
@@ -48,7 +50,8 @@ public class RunHistoryRepository {
                 RunStatus.valueOf(rs.getString("status")), rs.getObject("ttft_ms", Long.class), rs.getLong("duration_ms"),
                 rs.getLong("total_prompt_tokens"), rs.getLong("total_completion_tokens"), timeline.timeline(),
                 rs.getString("output_text"), rs.getString("error_message"), rs.getTimestamp("created_at").toInstant(),
-                rs.getTimestamp("finished_at").toInstant(), timeline.edgeStates());
+                rs.getTimestamp("finished_at").toInstant(), timeline.edgeStates(), timeline.parentRunId(),
+                timeline.resumedFromCheckpointId(), timeline.replayedNodeIds());
     }
 }
 

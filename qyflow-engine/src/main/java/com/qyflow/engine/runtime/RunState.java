@@ -1,5 +1,6 @@
 package com.qyflow.engine.runtime;
 
+import com.qyflow.engine.checkpoint.CheckpointSnapshot;
 import com.qyflow.engine.graph.ImmutableValues;
 import com.qyflow.engine.nodes.GuardedModelExecutor;
 import java.time.Instant;
@@ -11,6 +12,7 @@ public final class RunState {
     private final String runId, workflowId, tenantId;
     private final int revision;
     private final GuardedModelExecutor.Scope modelScope;
+    private final CheckpointSnapshot resumeCheckpoint;
     private volatile Map<String, Object> inputs;
     private final Map<String, NodeExecutionRecord> outputs = new ConcurrentHashMap<>();
     private final Cancellation cancellation = new Cancellation();
@@ -24,14 +26,23 @@ public final class RunState {
 
     RunState(String runId, String workflowId, int revision, String tenantId, Map<String, Object> inputs,
              GuardedModelExecutor.Scope modelScope) {
+        this(runId, workflowId, revision, tenantId, inputs, modelScope, null);
+    }
+
+    RunState(String runId, String workflowId, int revision, String tenantId, Map<String, Object> inputs,
+             GuardedModelExecutor.Scope modelScope, CheckpointSnapshot resumeCheckpoint) {
         this.runId = Objects.requireNonNull(runId);
         this.modelScope = modelScope;
+        this.resumeCheckpoint = resumeCheckpoint;
         this.workflowId = workflowId;
         this.revision = revision;
         this.tenantId = tenantId;
         this.inputs = ImmutableValues.map(inputs);
     }
     public String runId() { return runId; }
+    public CheckpointSnapshot resumeCheckpoint() { return resumeCheckpoint; }
+    public String parentRunId() { return resumeCheckpoint == null ? null : resumeCheckpoint.runId(); }
+    public String resumedFromCheckpointId() { return resumeCheckpoint == null ? null : resumeCheckpoint.summary().checkpointId(); }
     public String workflowId() { return workflowId; }
     GuardedModelExecutor.Scope modelScope() { return modelScope; }
     public int revision() { return revision; }

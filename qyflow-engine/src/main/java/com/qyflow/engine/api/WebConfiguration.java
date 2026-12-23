@@ -11,7 +11,7 @@ public class WebConfiguration implements WebMvcConfigurer {
     @Override public void addCorsMappings(CorsRegistry registry) {
         registry.addMapping("/**").allowedOrigins("http://localhost:5173", "http://localhost:3000")
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS").allowedHeaders("*")
-                .exposedHeaders("X-Run-Id");
+                .exposedHeaders("X-Run-Id", "X-Parent-Run-Id", "X-Resumed-From-Checkpoint-Id");
     }
 
     @Override public void addInterceptors(InterceptorRegistry registry) {

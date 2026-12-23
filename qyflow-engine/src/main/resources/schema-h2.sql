@@ -35,6 +35,23 @@ CREATE TABLE IF NOT EXISTS wf_run_history (
     finished_at TIMESTAMP(3) NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS wf_run_checkpoint (
+    checkpoint_id VARCHAR(64) PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    step INT NOT NULL,
+    parent_checkpoint_id VARCHAR(64),
+    workflow_id VARCHAR(128) NOT NULL,
+    revision INT NOT NULL,
+    cursor_node_id VARCHAR(128),
+    status VARCHAR(32) NOT NULL,
+    inputs_json LONGTEXT NOT NULL,
+    nodes_json LONGTEXT NOT NULL,
+    edges_json LONGTEXT NOT NULL,
+    pending_resume_json LONGTEXT,
+    created_at TIMESTAMP(3) NOT NULL,
+    UNIQUE (run_id, step)
+);
+
 CREATE TABLE IF NOT EXISTS wf_usage_ledger (
     call_id VARCHAR(191) PRIMARY KEY,
     run_id VARCHAR(64) NOT NULL,

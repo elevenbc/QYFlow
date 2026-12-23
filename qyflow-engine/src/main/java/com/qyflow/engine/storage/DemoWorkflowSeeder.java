@@ -10,9 +10,12 @@ public class DemoWorkflowSeeder implements ApplicationRunner {
     private final WorkflowRepository workflows;
     public DemoWorkflowSeeder(WorkflowRepository workflows) { this.workflows = workflows; }
     @Override public void run(ApplicationArguments args) {
-        if (!workflows.list().isEmpty()) return;
         try {
-            workflows.seedPublished(DemoWorkflows.all());
+            var existing = workflows.list();
+            if (existing.isEmpty()) workflows.seedPublished(DemoWorkflows.all());
+            else if (existing.stream().noneMatch(workflow -> workflow.id().equals("demo-ai-podcast-studio"))) {
+                workflows.seedPublished(java.util.List.of(DemoWorkflows.aiPodcast()));
+            }
         } catch (DuplicateKeyException ignored) {
             // Another instance committed the initial seed set.
         }

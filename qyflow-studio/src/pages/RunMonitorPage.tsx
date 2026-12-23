@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Clock3, GitFork, History, ListTree, Play, RefreshCw, Square, Terminal, Waypoints, Zap } from 'lucide-react'
+import { Activity, Clock3, Download, GitFork, History, ListTree, Play, RefreshCw, RotateCcw, Square, Terminal, Volume2, Waypoints, Zap } from 'lucide-react'
 import { DagCanvas } from '../components/DagCanvas'
 import { Timeline, instantMs } from '../components/Timeline'
 import type { TimelineItem } from '../components/Timeline'
 import { Empty, Field, Notice, PageTitle, PanelHeading, Spinner, Status, displayDate, errorText, integer, ms } from '../components/ui'
-import { api, streamRun } from '../lib/api'
+import { api, audioAssetUrl, streamResume, streamRun } from '../lib/api'
 import { cacheModes } from '../lib/contracts'
 import type {
-  CacheMode, EdgeState, ExecutionMode, Json, JsonObject, NodeExecutionRecord, NodeType, RunDetails,
-  RunEvent, RunRequest, RunSummary, WorkflowMetadata, WorkflowSpec,
+  CacheMode, CheckpointSummary, EdgeState, ExecutionMode, Json, JsonObject, NodeExecutionRecord, NodeType, RunDetails,
+  ResumeRequest, RunEvent, RunRequest, RunSummary, WorkflowMetadata, WorkflowSpec,
 } from '../lib/contracts'
 import { noRetry } from '../lib/graph'
 
@@ -29,6 +29,7 @@ type LiveState = {
   terminalError?: string
 }
 type GraphReference = { spec: WorkflowSpec; exact: boolean }
+type ResumeLaunch = { runId: string; request: ResumeRequest; graph?: GraphReference }
 
 const textOf = (value: Json | undefined) => typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)
 const modeName = (mode: ExecutionMode) => mode === 'SERIAL' ? '串行模式' : '并行模式'
@@ -60,8 +61,12 @@ function applyEvent(state: LiveState, event: RunEvent): LiveState {
     case 'node_skipped':
       return { ...next, records: { ...state.records, [event.nodeId]: event.payload.record },
         nodes: { ...state.nodes, [event.nodeId]: event.payload.record } }
+    case 'node_replayed':
+      return { ...next, records: { ...state.records, [event.nodeId]: event.payload.record },
+        nodes: { ...state.nodes, [event.nodeId]: { ...event.payload.record, status: 'REPLAYED', durationMs: 0 } } }
     case 'run_end':
     case 'run_cancelled':
+    case 'run_paused':
     case 'run_error':
       return 'summary' in event.payload ? { ...next, summary: event.payload.summary }
         : { ...next, terminalError: event.payload.errorMessage }
@@ -128,6 +133,10 @@ export function RunMonitorPage({
   const [info, setInfo] = useState('')
   const [now, setNow] = useState(Date.now())
   const [outputTab, setOutputTab] = useState<'text' | 'trace'>('text')
+  const [checkpointRows, setCheckpointRows] = useState<CheckpointSummary[]>([])
+  const [checkpointError, setCheckpointError] = useState('')
+  const [loadingCheckpoints, setLoadingCheckpoints] = useState(false)
+  const [patchInputs, setPatchInputs] = useState('{}')
   const controller = useRef<AbortController>()
   const graphByRun = useRef(new Map<string, GraphReference>())
   const selected = workflows.find(item => item.id === workflowId)
@@ -173,29 +182,32 @@ export function RunMonitorPage({
     catch (failure) { setHistoryError(errorText(failure)) }
   }
 
-  async function start() {
-    if (controller.current || (!inlineSpec && !workflowId)) return
-    let inputs: JsonObject
-    try { inputs = toInputs(input) }
+  async function start(resume?: ResumeLaunch) {
+    if (controller.current || (!resume && !inlineSpec && !workflowId)) return
+    let inputs: JsonObject = {}
+    try { if (!resume) inputs = toInputs(input) }
     catch (failure) { setError(errorText(failure)); return }
     const abort = new AbortController()
     controller.current = abort
     setRunning(true)
     setCancelling(false)
-    setHistorical(undefined)
     setError('')
     setInfo('')
-    setReference(undefined)
     setOutputTab('text')
     const startTime = Date.now()
     let runId = ''
     let terminal = false
     setNow(startTime)
-    setLive({ runId: '', mode: concurrency === 1 ? 'SERIAL' : 'PARALLEL', concurrency, start: startTime,
-      nodes: {}, nodeTypes: {}, records: {}, tokens: {}, events: [] })
+    const emptyLive: LiveState = { runId: '', mode: concurrency === 1 ? 'SERIAL' : 'PARALLEL', concurrency, start: startTime,
+      nodes: {}, nodeTypes: {}, records: {}, tokens: {}, events: [] }
+    if (!resume) {
+      setHistorical(undefined)
+      setReference(undefined)
+      setLive(emptyLive)
+    }
     try {
-      const details = inlineSpec ? undefined : await api.workflow(workflowId)
-      const graph = inlineSpec ? { spec: inlineSpec, exact: true } : details ? { spec: details.draft, exact: !usePublished } : undefined
+      const details = resume || inlineSpec ? undefined : await api.workflow(workflowId)
+      const graph = resume ? resume.graph : inlineSpec ? { spec: inlineSpec, exact: true } : details ? { spec: details.draft, exact: !usePublished } : undefined
       if (abort.signal.aborted) return
       setReference(graph)
       const request: RunRequest = {
@@ -204,14 +216,18 @@ export function RunMonitorPage({
           : { workflowId, usePublished, revision: usePublished ? details?.publishedRevision : undefined,
             cacheMode: usePublished ? cacheMode : 'DEFAULT' }),
       }
-      await streamRun(request, abort.signal, id => {
+      const onOpen = (id: string) => {
         runId = id
         if (graph) graphByRun.current.set(id, graph)
-        setLive(state => state ? { ...state, runId: id } : state)
-      }, event => {
+        setHistorical(undefined)
+        setLive({ ...emptyLive, runId: id })
+      }
+      const onEvent = (event: RunEvent) => {
         setLive(state => state ? applyEvent(state, event) : state)
-        if (event.type === 'run_end' || event.type === 'run_cancelled' || event.type === 'run_error') terminal = true
-      })
+        if (event.type === 'run_end' || event.type === 'run_cancelled' || event.type === 'run_error' || event.type === 'run_paused') terminal = true
+      }
+      if (resume) await streamResume(resume.runId, resume.request, abort.signal, onOpen, onEvent)
+      else await streamRun(request, abort.signal, onOpen, onEvent)
       if (!terminal && !abort.signal.aborted) throw new Error('SSE 在终态事件前断开。')
     } catch (failure) {
       if (!abort.signal.aborted) {
@@ -271,7 +287,10 @@ export function RunMonitorPage({
 
   const summary = historical ? isSummary(historical) ? historical : undefined : live?.summary
   const records = historical?.timeline ?? summary?.timeline ?? Object.values(live?.records ?? {})
-  const items = historical?.timeline ?? summary?.timeline ?? Object.values(live?.nodes ?? {})
+  const rawItems: TimelineItem[] = historical?.timeline ?? summary?.timeline ?? Object.values(live?.nodes ?? {})
+  const replayed = new Set(summary?.replayedNodeIds ?? [])
+  const items: TimelineItem[] = rawItems.map(item => replayed.has(item.nodeId)
+    ? { ...item, status: 'REPLAYED', durationMs: 0 } : item)
   const observedTypes = historical ? {} : live?.nodeTypes ?? {}
   const graph = buildGraph(reference?.spec, items, observedTypes, summary?.edgeStates)
   const typeByNode = { ...Object.fromEntries(reference?.spec.nodes.map(node => [node.id, node.type]) ?? []), ...observedTypes }
@@ -294,6 +313,34 @@ export function RunMonitorPage({
   const runStatus = historical?.status ?? summary?.status ?? (running ? cancelling ? 'CANCELLING' : 'RUNNING' : live?.terminalError ? 'FAILED' : undefined)
   const prompt = summary?.totalPromptTokens ?? records.reduce((total, record) => total + record.tokenUsage.promptTokens, 0)
   const completion = summary?.totalCompletionTokens ?? records.reduce((total, record) => total + record.tokenUsage.completionTokens, 0)
+  const audioRecords = records.filter(record => typeof record.outputs.audioUrl === 'string')
+  const checkpointRunId = summary?.runId ?? (historical ? historical.runId : undefined)
+
+  useEffect(() => {
+    let stale = false
+    setCheckpointRows([])
+    setCheckpointError('')
+    setPatchInputs(JSON.stringify(runStatus === 'PAUSED' ? { approved: true } : runStatus === 'FAILED' ? { failA: false } : {}, null, 2))
+    if (!checkpointRunId) { setLoadingCheckpoints(false); return }
+    setLoadingCheckpoints(true)
+    api.checkpoints(checkpointRunId).then(rows => {
+      if (!stale) setCheckpointRows(rows)
+    }).catch(failure => {
+      if (!stale) setCheckpointError(errorText(failure))
+    }).finally(() => { if (!stale) setLoadingCheckpoints(false) })
+    return () => { stale = true }
+  }, [checkpointRunId, runStatus])
+
+  function resumeFrom(checkpointId?: string) {
+    if (!checkpointRunId || running || inspecting) return
+    try {
+      const patch = JSON.parse(patchInputs) as Json
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('补丁输入需要 JSON 对象。')
+      void start({ runId: checkpointRunId, graph: reference, request: { checkpointId, patchInputs: patch, forkNewRun: true } })
+    } catch (failure) {
+      setCheckpointError(errorText(failure))
+    }
+  }
 
   return <>
     <PageTitle title="实时运行监控" subtitle="通过 SSE 观察节点并行、流式输出与 ReAct 执行轨迹。" />
@@ -337,12 +384,13 @@ export function RunMonitorPage({
     </form>
     {error && <Notice>{error}</Notice>}
     {info && <Notice tone="info">{info}</Notice>}
-    {(summary?.errorMessage || (!historical && live?.terminalError)) && <Notice tone={runStatus === 'CANCELLED' ? 'info' : 'error'}>
+    {(summary?.errorMessage || (!historical && live?.terminalError)) && <Notice tone={runStatus === 'CANCELLED' || runStatus === 'PAUSED' ? 'info' : 'error'}>
       {summary?.errorMessage || live?.terminalError}
     </Notice>}
     <div className="run-kpis">
       <div className="metric"><span><Activity size={15} />运行状态</span><div>{runStatus ? <Status value={runStatus} /> : <b>待启动</b>}</div></div>
-      <div className="metric run-id"><span><Waypoints size={15} />Run ID</span><b className="mono" title={shownId}>{shownId || '—'}</b></div>
+      <div className="metric run-id"><span><Waypoints size={15} />Run ID</span><b className="mono" title={shownId}>{shownId || '—'}</b>
+        {summary?.parentRunId && <small title={summary.parentRunId}>来源 {summary.parentRunId.slice(0, 8)}…</small>}</div>
       <div className="metric"><span><GitFork size={15} />执行模式</span><b>{mode ? modeName(mode) : '—'}</b>{mode && <small className="mono">maxConcurrency={summary?.maxConcurrency ?? live?.concurrency}</small>}</div>
       <div className="metric"><span><Zap size={15} />TTFT</span><b className="mono" title={summary ? undefined : '运行期间按 SSE 时间戳估算'}>{ttft == null ? '—' : ms(ttft)} <small>ms</small></b></div>
       <div className="metric"><span><Clock3 size={15} />端到端耗时</span><b className="mono">{duration === undefined ? '—' : ms(duration)} <small>ms</small></b></div>
@@ -366,6 +414,22 @@ export function RunMonitorPage({
         <button className={outputTab === 'trace' ? 'segment-active' : ''} onClick={() => setOutputTab('trace')}><ListTree size={14} />ReAct Trace{traced.length ? ' · ' + traced.length : ''}</button>
       </div>} />
       {outputTab === 'text' ? <div className="output-body">
+        {audioRecords.map(record => {
+          const output = record.outputs
+          const url = audioAssetUrl(String(output.audioUrl))
+          return <div key={record.nodeId} className="audio-card">
+            <div className="audio-card-header"><span className="audio-icon"><Volume2 size={23} /></span>
+              <div><h3>超拟人音频播放器</h3><p>{record.nodeName ?? record.nodeId}</p></div>
+              <a className="button button-small ml-auto" href={url + '?download=true'} download><Download size={15} />下载音频</a>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[output.voice, output.provider, output.format, typeof output.durationMs === 'number' ? (output.durationMs / 1000).toFixed(1) + ' 秒' : null]
+                .filter(value => value != null).map((value, index) => <span key={index} className="tag">{String(value)}</span>)}
+            </div>
+            <audio controls preload="metadata" src={url} aria-label="超拟人音频试听" />
+            {typeof output.textPreview === 'string' && <p className="audio-preview">{output.textPreview}</p>}
+          </div>
+        })}
         {(summary?.outputText || records.some(record => typeByNode[record.nodeId] === 'END' && record.status === 'SUCCEEDED')) &&
           <div className="output-entry final-output"><b>END · 最终输出</b><pre>{summary?.outputText ?? records.filter(record =>
             typeByNode[record.nodeId] === 'END' && record.status === 'SUCCEEDED').map(record => record.textOutput).join('\n')}</pre></div>}
@@ -376,7 +440,7 @@ export function RunMonitorPage({
             <pre>{record?.textOutput ?? streamed[id]?.text ?? record?.errorMessage ?? '等待 Token…'}</pre>
           </div>
         })}
-        {!streamIds.length && !summary?.outputText && <Empty>运行过程中将在此显示模型输出。</Empty>}
+        {!streamIds.length && !summary?.outputText && !audioRecords.length && <Empty>运行过程中将在此显示模型输出。</Empty>}
       </div> : <div className="output-body">
         {!traced.length && <Empty>ReAct 节点完成后，执行轨迹将在此显示。</Empty>}
         {traced.map(record => <div key={record.nodeId}>
@@ -391,6 +455,32 @@ export function RunMonitorPage({
       {!historical && <details className="raw-log"><summary>原始 SSE 事件 · 最近 {live?.events.length ?? 0} 帧</summary>
         <pre>{live?.events.map(event => JSON.stringify(event)).join('\n') || '暂无事件'}</pre>
       </details>}
+    </section>
+    <section className="panel checkpoint-panel">
+      <PanelHeading title="Checkpoint 检查点链" detail="从已提交的节点状态恢复执行，或选择任意历史步骤进行 Time-Travel。"
+        action={<History size={18} className="text-brand" />} />
+      {checkpointError && <Notice>{checkpointError}</Notice>}
+      {loadingCheckpoints ? <div className="checkpoint-loading"><Spinner />加载检查点…</div>
+        : !checkpointRows.length ? <Empty>运行结束或暂停后将在此显示检查点。</Empty>
+          : <>
+            <div className="checkpoint-action">
+              <Field label="恢复输入补丁 · patchInputs"><textarea className="input mono" rows={3}
+                value={patchInputs} disabled={running} onChange={event => { setPatchInputs(event.target.value); setCheckpointError('') }} /></Field>
+              <button className="button button-primary" disabled={running || !!inspecting} onClick={() => resumeFrom()}>
+                <Play size={16} />{runStatus === 'PAUSED' ? '审批恢复' : '从断点继续'}
+              </button>
+            </div>
+            <div className="table-scroll"><table><thead><tr><th>检查点</th><th>状态</th><th>已完成节点</th><th>提交时间</th><th>Time-Travel</th></tr></thead>
+              <tbody>{checkpointRows.map(row => <tr key={row.checkpointId}>
+                <td><b className="mono">Step #{row.step}</b> · {row.cursorNodeId ?? '运行终态'}<br />
+                  <small className="mono text-slate-500" title={row.checkpointId}>{row.checkpointId.slice(0, 12)}…</small></td>
+                <td>{row.status === 'RUNNING' ? <span className="status status-completed" title="RUNNING"><i />已提交</span>
+                  : <Status value={row.status} />}</td><td className="mono">{row.completedNodeCount}</td>
+                <td className="mono">{displayDate(row.createdAt)}</td>
+                <td><button className="button button-small" disabled={running || !!inspecting} onClick={() => resumeFrom(row.checkpointId)}>
+                  <RotateCcw size={13} />从此步回放</button></td>
+              </tr>)}</tbody></table></div>
+          </>}
     </section>
     <section className="panel">
       <PanelHeading title="最近运行" detail="选择一条记录查看节点计时与持久化输出。"

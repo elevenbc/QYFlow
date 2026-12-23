@@ -1,10 +1,13 @@
 package com.qyflow.engine.scheduler;
 
 import com.qyflow.engine.admission.AdmissionRejectedException;
+import com.qyflow.engine.checkpoint.CheckpointService;
 import com.qyflow.engine.graph.*;
+import com.qyflow.engine.nodes.AgentGraphNodeHandler;
 import com.qyflow.engine.runtime.*;
 import com.qyflow.engine.streaming.RunEvents;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -16,13 +19,21 @@ public class DagScheduler {
     private final Map<NodeType, NodeHandler> handlers;
     private final EngineExecutors pools;
     private final EngineProperties properties;
+    private final CheckpointService checkpoints;
     private final LongAdder acceptedNodes = new LongAdder(), skippedNodes = new LongAdder(),
             failedRuns = new LongAdder(), completedRuns = new LongAdder(), cancelledRuns = new LongAdder();
 
     public DagScheduler(List<NodeHandler> handlers, EngineExecutors pools, EngineProperties properties) {
+        this(handlers, pools, properties, null);
+    }
+
+    @Autowired
+    public DagScheduler(List<NodeHandler> handlers, EngineExecutors pools, EngineProperties properties,
+                        CheckpointService checkpoints) {
         this.handlers = handlers.stream().collect(Collectors.toUnmodifiableMap(NodeHandler::supportedType, handler -> handler));
         this.pools = pools;
         this.properties = properties;
+        this.checkpoints = checkpoints;
     }
 
     public int concurrency(int requested) { return Math.max(1, Math.min(requested, properties.maxConcurrency())); }
@@ -33,7 +44,11 @@ public class DagScheduler {
 
     public RunSummary execute(CompiledPlan plan, RunState state, int requestedConcurrency, RunEvents events,
                               Runnable checkClusterCancellation) {
-        checkClusterCancellation.run();
+        return executeFromCheckpoint(plan, state, requestedConcurrency, events, checkClusterCancellation);
+    }
+
+    public RunSummary executeFromCheckpoint(CompiledPlan plan, RunState state, int requestedConcurrency,
+                                            RunEvents events, Runnable checkClusterCancellation) {
         int concurrency = concurrency(requestedConcurrency);
         long runStart = System.nanoTime();
         AtomicLong firstToken = new AtomicLong(-1);
@@ -50,23 +65,49 @@ public class DagScheduler {
         Map<Future<NodeExecutionRecord>, NodeProgress> running = new LinkedHashMap<>();
         RunStatus status = RunStatus.SUCCEEDED;
         String error = null;
-        events.emit("run_start", null, Map.of("workflowId", state.workflowId(), "revision", state.revision(),
+        String cursor = null, pausedNodeId = null;
+        Set<String> replayed = new LinkedHashSet<>();
+        Map<String, Object> startPayload = new LinkedHashMap<>(Map.of("workflowId", state.workflowId(), "revision", state.revision(),
                 "maxConcurrency", concurrency, "executionMode", concurrency == 1 ? "SERIAL" : "PARALLEL"));
+        if (state.resumeCheckpoint() != null) {
+            startPayload.put("parentRunId", state.parentRunId());
+            startPayload.put("resumedFromCheckpointId", state.resumedFromCheckpointId());
+        }
+        events.emit("run_start", null, startPayload);
         try (AutoCloseable hook = state.cancellation().onCancel(scope::cancel)) {
+            checkClusterCancellation.run();
+            if (state.resumeCheckpoint() != null) {
+                for (String id : plan.topologyOrder()) {
+                    NodeExecutionRecord record = state.resumeCheckpoint().nodes().get(id);
+                    if (record == null || record.status() == NodeStatus.FAILED) continue;
+                    // Keep the merged inputs on resume, even when START is replayed.
+                    state.accept(record);
+                    replayed.add(id);
+                    resolveOutgoing(plan, id, record, edges, unresolved, activated, ready);
+                    cursor = id;
+                    commit(state, edges, cursor, "RUNNING", concurrency);
+                    events.emit("node_replayed", id, Map.of("record", record,
+                            "replayedFromCheckpointId", state.resumedFromCheckpointId()));
+                }
+                ready.removeIf(replayed::contains);
+            }
             while (!ready.isEmpty() || !running.isEmpty()) {
                 scope.check();
                 // Only this coordinator resolves edges, decrements joins and accepts records.
                 while (!ready.isEmpty() && running.size() < concurrency) {
                     scope.check();
                     String id = ready.removeFirst();
+                    if (replayed.contains(id)) continue;
                     NodeSpec node = plan.nodes().get(id);
                     if (!activated.contains(id)) {
                         Instant now = Instant.now();
                         NodeExecutionRecord skipped = NodeExecutionRecord.of(id, node.name(), now, now, 0, null, 0, NodeResult.skipped());
                         state.accept(skipped);
                         skippedNodes.increment();
-                        events.emit("node_skipped", id, Map.of("record", skipped));
                         resolveOutgoing(plan, id, skipped, edges, unresolved, activated, ready);
+                        cursor = id;
+                        commit(state, edges, cursor, "RUNNING", concurrency);
+                        events.emit("node_skipped", id, Map.of("record", skipped));
                     } else {
                         checkClusterCancellation.run();
                         scope.check();
@@ -86,15 +127,25 @@ public class DagScheduler {
                 running.remove(future);
                 acceptedNodes.increment();
                 if (record.status() == NodeStatus.SKIPPED) skippedNodes.increment();
+                cursor = record.nodeId();
+                boolean paused = AgentGraphNodeHandler.APPROVAL_REQUIRED.equals(record.errorCode());
+                boolean rejected = AdmissionRejectedException.ERROR_CODE.equals(record.errorCode());
+                if (!paused && !rejected) resolveOutgoing(plan, record.nodeId(), record, edges, unresolved, activated, ready);
+                commit(state, edges, cursor, "RUNNING", concurrency);
                 Map<String, Object> payload = record.errorCode() == null ? Map.of("record", record)
                         : Map.of("record", record, "errorCode", record.errorCode());
                 events.emit(record.status() == NodeStatus.SKIPPED ? "node_skipped" : "node_end", record.nodeId(), payload);
-                if (AdmissionRejectedException.ERROR_CODE.equals(record.errorCode())) {
+                if (paused) {
+                    status = RunStatus.PAUSED;
+                    pausedNodeId = record.nodeId();
+                    error = record.errorMessage();
+                    break;
+                }
+                if (rejected) {
                     status = RunStatus.REJECTED;
                     error = record.errorMessage();
                     break;
                 }
-                resolveOutgoing(plan, record.nodeId(), record, edges, unresolved, activated, ready);
                 if (record.status() == NodeStatus.FAILED && plan.outgoing().get(record.nodeId()).stream()
                         .noneMatch(edge -> edge.kind() == EdgeKind.ON_ERROR)) {
                     status = RunStatus.FAILED;
@@ -111,13 +162,28 @@ public class DagScheduler {
             error = Objects.toString(ex.getMessage(), ex.getClass().getSimpleName());
         } finally {
             scope.cancel();
-            running.keySet().forEach(future -> future.cancel(true));
-            for (NodeProgress progress : running.values()) {
-                NodeExecutionRecord record = progress.interrupted("Node execution aborted");
+            for (var entry : running.entrySet()) {
+                Future<NodeExecutionRecord> future = entry.getKey();
+                NodeExecutionRecord record = null;
+                if (future.isDone() && !future.isCancelled()) {
+                    try { record = future.get(); }
+                    catch (ExecutionException | CancellationException ignored) {}
+                    catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+                }
+                future.cancel(true);
+                if (record == null) record = entry.getValue().interrupted("Node execution aborted");
                 if (record != null) {
-                    state.accept(record);
+                    if (record.nodeId().equals(plan.startId())) state.acceptStart(record);
+                    else state.accept(record);
                     acceptedNodes.increment();
-                    events.emit("node_end", record.nodeId(), Map.of("record", record));
+                    if (record.status() == NodeStatus.SKIPPED) skippedNodes.increment();
+                    if (record.status() != NodeStatus.FAILED) {
+                        resolveOutgoing(plan, record.nodeId(), record, edges, unresolved, activated, ready);
+                    }
+                    cursor = record.nodeId();
+                    commit(state, edges, cursor, "RUNNING", concurrency);
+                    events.emit("node_end", record.nodeId(), record.errorCode() == null ? Map.of("record", record)
+                            : Map.of("record", record, "errorCode", record.errorCode()));
                 }
             }
             state.finish();
@@ -126,37 +192,49 @@ public class DagScheduler {
             status = RunStatus.CANCELLED;
             error = Objects.toString(state.cancelReason(), "Cancelled");
         }
+        String checkpointId = commit(state, edges, pausedNodeId == null ? cursor : pausedNodeId,
+                status == RunStatus.SUCCEEDED ? "COMPLETED" : status.name(), concurrency);
         if (status != RunStatus.SUCCEEDED) {
             // Terminal runs never release another join. Unresolved edges cannot be taken.
             edges.replaceAll((id, edge) -> edge == EdgeState.PENDING ? EdgeState.SKIPPED : edge);
         }
         List<NodeExecutionRecord> timeline = state.outputs().values().stream()
                 .sorted(Comparator.comparing(NodeExecutionRecord::startedAt).thenComparing(NodeExecutionRecord::nodeId)).toList();
-        TokenUsage total = timeline.stream().map(NodeExecutionRecord::tokenUsage).reduce(TokenUsage.ZERO, TokenUsage::plus);
+        TokenUsage total = timeline.stream().filter(record -> !replayed.contains(record.nodeId()))
+                .map(NodeExecutionRecord::tokenUsage).reduce(TokenUsage.ZERO, TokenUsage::plus);
         String output = plan.topologyOrder().stream().filter(id -> plan.nodes().get(id).type() == NodeType.END)
                 .map(state.outputs()::get).filter(Objects::nonNull).filter(record -> record.status() == NodeStatus.SUCCEEDED)
                 .map(NodeExecutionRecord::textOutput).filter(Objects::nonNull).collect(Collectors.joining("\n"));
         RunSummary summary = new RunSummary(state.runId(), state.workflowId(), state.revision(), state.tenantId(),
                 concurrency == 1 ? "SERIAL" : "PARALLEL", concurrency, status,
                 firstToken.get() < 0 ? null : firstToken.get(), elapsed(runStart),
-                total.promptTokens(), total.completionTokens(), timeline, output, error, state.startedAt(), state.finishedAt(), edges);
+                total.promptTokens(), total.completionTokens(), timeline, output, error, state.startedAt(), state.finishedAt(), edges,
+                state.parentRunId(), state.resumedFromCheckpointId(), replayed);
         switch (status) {
             case SUCCEEDED -> completedRuns.increment();
             case FAILED, REJECTED -> failedRuns.increment();
             case CANCELLED -> cancelledRuns.increment();
+            case PAUSED -> {}
             default -> throw new IllegalStateException();
         }
         String terminal = switch (status) {
             case SUCCEEDED -> "run_end";
             case FAILED, REJECTED -> "run_error";
             case CANCELLED -> "run_cancelled";
+            case PAUSED -> "run_paused";
             default -> throw new IllegalStateException();
         };
-        Map<String, Object> payload = status == RunStatus.REJECTED
-                ? Map.of("summary", summary, "errorCode", AdmissionRejectedException.ERROR_CODE)
-                : Map.of("summary", summary);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("summary", summary);
+        if (checkpointId != null) payload.put("checkpointId", checkpointId);
+        if (status == RunStatus.REJECTED) payload.put("errorCode", AdmissionRejectedException.ERROR_CODE);
+        if (status == RunStatus.PAUSED) payload.put("pausedNodeId", pausedNodeId);
         events.emit(terminal, null, payload);
         return summary;
+    }
+
+    private String commit(RunState state, Map<String, EdgeState> edges, String cursor, String status, int concurrency) {
+        return checkpoints == null ? null : checkpoints.commit(state, edges, cursor, status, concurrency);
     }
 
     private void resolveOutgoing(CompiledPlan plan, String id, NodeExecutionRecord record,

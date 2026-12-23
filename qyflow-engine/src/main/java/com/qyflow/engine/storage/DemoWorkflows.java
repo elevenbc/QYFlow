@@ -6,7 +6,7 @@ import java.util.*;
 public final class DemoWorkflows {
     private DemoWorkflows() {}
     public static List<WorkflowSpec> all() {
-        return List.of(research(), ecommerceAftersale(), sreIncidentTriage(), codePrReview(), diamond(), react());
+        return List.of(research(), ecommerceAftersale(), sreIncidentTriage(), codePrReview(), diamond(), react(), aiPodcast());
     }
 
     public static WorkflowSpec research() {
@@ -178,7 +178,7 @@ public final class DemoWorkflows {
 
     public static WorkflowSpec react() {
         return new WorkflowSpec("demo-react-agent", "受控 ReAct Agent 智能体",
-                "原生工具调用、审批和执行轨迹，质量门决定结果。", 1, List.of(
+                "原生工具调用、审批和执行轨迹，质量门决定结果。设置输入 requireApproval=true 且 approved=false 可演示审批恢复。", 1, List.of(
                 node("start", NodeType.START, "开始", 0, 100, Map.of()),
                 node("agent", NodeType.AGENT_GRAPH, "ReAct Agent", 220, 100, Map.of("task", "{{inputs.topic}}",
                         "maxSteps", 4, "maxToolCalls", 2, "tools", List.of("search", "risk_check"), "requireApproval", false)),
@@ -191,6 +191,31 @@ public final class DemoWorkflows {
                 new EdgeSpec("gate-review", "gate", "review", EdgeKind.FALSE_BRANCH, "复核")),
                 Map.of("demo", true, "category", "ReAct 智能体",
                         "sampleInput", Map.of("topic", "评估跨境支付系统的合规与风控要点")));
+    }
+
+    public static WorkflowSpec aiPodcast() {
+        return new WorkflowSpec("demo-ai-podcast-studio", "AI 播客创作与超拟人语音合成",
+                "并行提炼背景资料与观点金句，改写口播稿，合成可播放音频并生成节目简介。", 1, List.of(
+                node("start", NodeType.START, "输入播客主题", 0, 160, Map.of()),
+                llm("research_agent", "背景资料提炼 Agent", 260, 60,
+                        "{{inputs.topic}}", 90, 320, Map.of("systemPrompt", "你是中文播客的背景资料研究员，提炼关键背景与讨论角度。")),
+                llm("insight_agent", "犀利观点与金句 Agent", 260, 260,
+                        "{{inputs.topic}}", 90, 320, Map.of("systemPrompt", "你是中文播客的观点与金句编辑，提炼有洞察的观点与一句金句。")),
+                llm("script_agent", "播客口播稿改写 Agent", 530, 160,
+                        "主题：{{inputs.topic}}\n风格：{{inputs.style}}\n资料：{{nodes.research_agent.output}}\n金句：{{nodes.insight_agent.output}}",
+                        70, 260, Map.of("systemPrompt", "你是中文播客的口播稿编辑，根据主题、风格、资料和金句写一段引人入胜的主持人与嘉宾对谈。")),
+                node("tts_audio", NodeType.TTS_AUDIO, "超拟人语音合成", 800, 60, Map.of(
+                        "provider", "mock", "voice", "Cherry", "speed", 1.0, "text", "{{nodes.script_agent.output}}")),
+                llm("show_notes", "节目简介 Agent", 800, 260, "{{nodes.script_agent.output}}", 40, 100,
+                        Map.of("systemPrompt", "你是中文播客的节目简介编辑，从口播稿提炼简介与收听要点。")),
+                node("end", NodeType.END, "输出播客稿与音频", 1070, 160, Map.of("template",
+                        "{{nodes.script_agent.output}}\n\n音频：{{nodes.tts_audio.audioUrl}}\n节目简介：{{nodes.show_notes.output}}"))
+        ), List.of(edge("start", "research_agent"), edge("start", "insight_agent"),
+                edge("research_agent", "script_agent"), edge("insight_agent", "script_agent"),
+                edge("script_agent", "tts_audio"), edge("script_agent", "show_notes"),
+                edge("tts_audio", "end"), edge("show_notes", "end")),
+                Map.of("demo", true, "category", "AI 内容创作", "sampleInput", Map.of(
+                        "topic", "2026 多 Agent 工作流架构演进与工程落地", "style", "轻松深度对谈")));
     }
 
     public static NodeSpec node(String id, NodeType type, String name, double x, double y, Map<String, Object> config) {

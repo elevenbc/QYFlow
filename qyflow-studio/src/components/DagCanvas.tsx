@@ -37,6 +37,7 @@ function NodeCard({ data, selected }: NodeProps<FlowNode>) {
     HTTP_TOOL: typeof config.url === 'string' ? config.url : 'HTTP 请求',
     CONDITION: '布尔条件路由',
     AGENT_GRAPH: 'ReAct · ' + String(config.maxSteps ?? 5) + ' 步',
+    TTS_AUDIO: String(config.voice ?? 'Cherry') + ' · ' + String(config.provider ?? 'mock'),
     END: '工作流输出',
   }[spec.type]
 

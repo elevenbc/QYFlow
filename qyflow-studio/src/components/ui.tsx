@@ -32,7 +32,7 @@ export function Empty({ children }: { children: ReactNode }) {
 export function Status({ value }: { value: string }) {
   return <span className={'status status-' + value.toLowerCase()}>
     {value === 'RUNNING' || value === 'CANCELLING' ? <Spinner size={11} /> : <i />}
-    <span>{value}</span>
+    <span>{value === 'PAUSED' ? '等待审批' : value === 'REPLAYED' ? '检查点复用' : value}</span>
   </span>
 }
 

@@ -10,6 +10,7 @@ import java.util.concurrent.*;
 
 @Component
 public class AgentGraphNodeHandler implements NodeHandler {
+    public static final String APPROVAL_REQUIRED = "APPROVAL_REQUIRED";
     private final AgentToolRegistry registry;
     private final LlmNodeHandler model;
 
@@ -34,7 +35,8 @@ public class AgentGraphNodeHandler implements NodeHandler {
         List<String> tools = requested.stream().map(Object::toString).distinct().toList();
         Set<String> whitelist = new HashSet<>(tools);
         if (!registry.names().containsAll(whitelist)) return NodeResult.failed("Unknown tool in agent whitelist");
-        Map<String, Object> resume = NodeConfig.map(ctx.templates().resolve(config.get("resumeState")));
+        Map<String, Object> resume = ctx.pendingResumeState(node.id())
+                .orElseGet(() -> NodeConfig.map(ctx.templates().resolve(config.get("resumeState"))));
         List<Map<String, Object>> trace = new ArrayList<>();
         if (resume.get("trace") instanceof List<?> previous) previous.forEach(step -> trace.add(NodeConfig.map(step)));
         int step = NodeConfig.integer(resume, "nextStep", 1);
@@ -68,8 +70,10 @@ public class AgentGraphNodeHandler implements NodeHandler {
                 Map<String, Object> args = new LinkedHashMap<>(Map.of("query", task, "text", task));
                 args.putAll(NodeConfig.map(ctx.templates().resolve(NodeConfig.map(config.get("toolArgs")).get(tool))));
                 boolean approved = Boolean.TRUE.equals(ctx.inputs().get("approved"));
-                if (NodeConfig.bool(config, "requireApproval", false) && !approved) {
-                    return interrupted(trace, step, calls, nextTool, "Approval required for " + tool);
+                if ((Boolean.parseBoolean(Objects.toString(ctx.templates().resolve(config.get("requireApproval")), "false"))
+                        || Boolean.TRUE.equals(ctx.inputs().get("requireApproval"))) && !approved) {
+                    return new NodeResult(NodeStatus.FAILED, Map.of("resumeState", snapshot(trace, step, calls, nextTool)),
+                            null, TokenUsage.ZERO, null, trace, "Approval required for " + tool, APPROVAL_REQUIRED);
                 }
                 Object observation = registry.invoke(tool, args, ctx.cancellation());
                 trace.add(Map.of("step", step, "thoughtSummary", "Gather evidence using " + tool,

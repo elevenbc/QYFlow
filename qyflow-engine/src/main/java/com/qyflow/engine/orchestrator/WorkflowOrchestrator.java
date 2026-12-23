@@ -71,7 +71,7 @@ public class WorkflowOrchestrator {
         String system = """
                 Return exactly one JSON object, with no Markdown. Use this schema:
                 {"id":"string","name":"string","description":"string","schemaVersion":1,
-                 "nodes":[{"id":"unique string","type":"START|END|LLM|HTTP_TOOL|CONDITION|AGENT_GRAPH",
+                 "nodes":[{"id":"unique string","type":"START|END|LLM|HTTP_TOOL|CONDITION|AGENT_GRAPH|TTS_AUDIO",
                  "name":"string","position":{"x":0,"y":0},"config":{},
                  "retry":{"maxRetries":0,"backoffMs":0,"fallbackOnError":false},"timeoutMs":30000}],
                  "edges":[{"id":"unique string","source":"node id","target":"node id",
@@ -83,6 +83,8 @@ public class WorkflowOrchestrator {
                 gt, lt, isEmpty, notEmpty. AGENT_GRAPH config.task, maxSteps, maxToolCalls, tools (search,
                 risk_check, calculator, echo), requireApproval. Reference inputs as {{inputs.topic}} and
                 prior results as {{nodes.nodeId.output}}. Use mock-tool:// URLs when no endpoint is specified.
+                For podcast, speech synthesis, dubbing, or audio requirements include TTS_AUDIO with
+                config.text referencing the script, provider mock, voice Cherry, speed 1.0 and format wav.
                 """;
         Cancellation cancellation = new Cancellation();
         Future<ModelClient.Completion> result = pools.timedNodeExecutor.submit(() -> modelClient.complete(
@@ -103,6 +105,7 @@ public class WorkflowOrchestrator {
         boolean agent = matches(lower, "react", "tool calls", "智能体", "工具调用", "agent graph");
         boolean approval = matches(lower, "approval", "审批", "人工审核", "人工确认");
         boolean conditional = matches(lower, "condition", "if ", "risk", "条件", "分支", "风险", "质量门");
+        boolean audio = matches(lower, "播客", "语音合成", "音频", "tts", "配音", "podcast", "speech synthesis", "dubbing", "audio");
         Builder graph = new Builder();
         String previous = graph.add("start", NodeType.START, "开始", 0, Map.of());
         int column = 1;
@@ -123,15 +126,17 @@ public class WorkflowOrchestrator {
             List<String> branches = new ArrayList<>();
             String source = previous;
             int branchColumn = column++;
-            for (String area : List.of("技术", "风险", "市场")) {
+            List<String> areas = audio ? List.of("背景资料", "观点与金句") : List.of("技术", "风险", "市场");
+            for (String area : areas) {
                 String id = "analysis_" + branches.size();
                 String prompt = area + "分析：" + requirement + "\n{{inputs.topic}}" + (http ? "\n{{nodes.http.output}}" : "");
                 graph.add(id, NodeType.LLM, area + "分析 Agent", branchColumn, branches.size() * 170, Map.of("prompt", prompt));
                 graph.next(source, id);
                 branches.add(id);
             }
-            previous = graph.add("report", NodeType.LLM, "合流汇总", column++, Map.of("prompt",
-                    "{{nodes.analysis_0.output}}\n{{nodes.analysis_1.output}}\n{{nodes.analysis_2.output}}"));
+            String branchResults = String.join("\n", branches.stream().map(id -> "{{nodes." + id + ".output}}").toList());
+            previous = graph.add("report", NodeType.LLM, audio ? "播客口播稿改写 Agent" : "合流汇总", column++,
+                    Map.of("prompt", audio ? "根据以下资料与金句写一段引人入胜的播客口播稿：\n" + branchResults : branchResults));
             for (String branch : branches) graph.link(branch, previous, EdgeKind.NORMAL);
         }
         if (agent) {
@@ -141,12 +146,19 @@ public class WorkflowOrchestrator {
             graph.next(previous, id);
             previous = id;
         } else if (!parallel) {
-            String id = graph.add("analysis", NodeType.LLM, "分析", column++, Map.of("prompt", requirement + "\n{{inputs.topic}}"
+            String id = graph.add("analysis", NodeType.LLM, audio ? "播客口播稿 Agent" : "分析", column++, Map.of("prompt", requirement + "\n{{inputs.topic}}"
                     + (http ? "\n{{nodes.http.output}}" : "")));
             graph.next(previous, id);
             previous = id;
         }
         String resultTemplate = "{{nodes." + previous + ".output}}";
+        if (audio) {
+            String tts = graph.add("tts_audio", NodeType.TTS_AUDIO, "超拟人语音合成", column++,
+                    Map.of("text", resultTemplate, "provider", "mock", "voice", "Cherry", "speed", 1.0, "format", "wav"));
+            graph.link(previous, tts, EdgeKind.NORMAL);
+            previous = tts;
+            resultTemplate += "\n音频：{{nodes.tts_audio.audioUrl}}";
+        }
         if (conditional) {
             String gate = graph.add("gate", NodeType.CONDITION, "质量门", column++,
                     Map.of("left", resultTemplate, "operator", "notEmpty"));
