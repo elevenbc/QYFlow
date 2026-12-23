@@ -68,26 +68,34 @@ Studio 内置多 Agent 投研和菱形补偿示例。上图对应双实例压测
 | Redis Lua 准入 | 32 请求立即拒绝模式准入 4、拒绝 28。20 请求有限等待准入 12、拒绝 8。两轮上游峰值均为 4，拒绝请求的上游调用均为 0，SETTLED 分别为 4、12 条。 |
 | 跨实例主动取消 | B 取消 A 的长流，取消请求发出后 23.62 ms 到达 SSE 终态。上游在调用开始后 74.56 ms 检测到断连。运行终态为 CANCELLED，池和租户剩余租约均为 0。 |
 
-## 30 秒本地体验
+## 30 秒本地一键演示
 
-准备 JDK 21、Maven、Node.js 20 和 GNU Make。依赖缓存就绪后，一条命令即可启动 H2 引擎与 Vite 开发服务器，无需配置 MySQL、Redis 或模型密钥。首次启动会下载缺失的构建依赖。
+准备 JDK 21、Maven（首次打包需要）和 Node.js 20，无需安装 MySQL、Redis 或模型密钥，一键启动 H2 引擎与 React Flow Studio 并自动打开浏览器：
+
+- **Windows（双击或 PowerShell）**：直接双击 [start-demo.bat](start-demo.bat)，或运行：
+
+```powershell
+.\start-demo.ps1
+# 停止演示环境：
+.\stop-demo.ps1
+```
+
+- **macOS / Linux**：
 
 ```bash
-make dev-h2
+chmod +x start-demo.sh && ./start-demo.sh
 ```
 
-打开 [Studio](http://localhost:5173)，在工作流编排页选择多 Agent 并行投研示例并启动运行，即可在运行监控页观察汇合与 SSE 输出。
+也可以用 `make dev-h2` 启动。进入 Studio 后内置 **6 个开箱即用的竞赛场景工作流**，选中任意工作流点击「立即运行 →」即可自动带入对应示例输入：
 
-Windows 可在两个终端分别运行以下命令。
-
-```powershell
-mvn -f qyflow-engine/pom.xml spring-boot:run "-Dspring-boot.run.profiles=h2"
-```
-
-```powershell
-npm --prefix qyflow-studio ci
-npm --prefix qyflow-studio run dev
-```
+| 演示工作流 | 节点数 | 核心展示能力 |
+| --- | ---: | --- |
+| **多 Agent 并行投研分析** | 6 | 3 路 Agent 并行分析 → 汇总报告（实验台实测近 2–3× 提速） |
+| **电商智能售后与风控工单** | 10 | 并行订单查询 + 意图识别 → 金额门槛路由（>500 走 ReAct 风控 + 专家决策 + 异常转人工，≤500 走极速退款） |
+| **生产故障并行排查与应急响应** | 11 | Prometheus 指标 + 日志聚类（含降级） + ReAct 变更溯源 3 路并行 → RCA 定级 → P0 告警升级分流 |
+| **企业级 PR 四路并行代码评审** | 9 | Diff 拉取 + 安全审计 + 并发性能 + 架构规范 4 路并行评审 → 合入拦截门禁 |
+| **菱形并发 + 异常补偿 DAG** | 6 | 展示 `failA=true` 异常补偿边与合流节点严格只执行一次 |
+| **受控 ReAct Agent 智能体** | 5 | 展示原生 Java ReAct 工具调用轨迹与质量门分支 |
 
 ## Docker Compose 部署
 

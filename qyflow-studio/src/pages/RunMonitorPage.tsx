@@ -100,6 +100,12 @@ function buildGraph(
   }
 }
 
+function sampleInputOf(spec?: WorkflowSpec): string | undefined {
+  const sample = spec?.metadata?.sampleInput
+  if (sample && typeof sample === 'object' && !Array.isArray(sample)) return JSON.stringify(sample, null, 2)
+  return undefined
+}
+
 export function RunMonitorPage({
   workflows, launch, active,
 }: { workflows: WorkflowMetadata[]; launch?: WorkflowSpec; active: boolean }) {
@@ -127,8 +133,25 @@ export function RunMonitorPage({
   const selected = workflows.find(item => item.id === workflowId)
 
   useEffect(() => {
-    if (launch) { setInlineSpec(launch); setWorkflowId(''); setUsePublished(false); setCacheMode('DEFAULT') }
+    if (launch) {
+      setInlineSpec(launch)
+      setWorkflowId('')
+      setUsePublished(false)
+      setCacheMode('DEFAULT')
+      const sample = sampleInputOf(launch)
+      if (sample) setInput(sample)
+    }
   }, [launch])
+  useEffect(() => {
+    if (!workflowId || inlineSpec) return
+    let cancelled = false
+    api.workflow(workflowId).then(details => {
+      if (cancelled) return
+      const sample = sampleInputOf(details.draft)
+      if (sample) setInput(sample)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [workflowId, inlineSpec])
   useEffect(() => {
     if (!workflowId && !inlineSpec && workflows.length) {
       const first = workflows.find(item => item.id === 'demo-multi-agent-research') ?? workflows[0]
@@ -300,7 +323,7 @@ export function RunMonitorPage({
         <Field label="租户 ID"><input className="input mono" value={tenant} maxLength={128} required
           disabled={running} onChange={event => setTenant(event.target.value)} /></Field>
       </div>
-      <details className="details-box run-input"><summary>运行输入 · JSON 或主题文本</summary>
+      <details className="details-box run-input" open><summary>运行输入 · JSON 或主题文本（切换工作流自动填入示例输入）</summary>
         <textarea className="input mono" rows={3} aria-label="运行输入" value={input} disabled={running}
           onChange={event => setInput(event.target.value)} />
       </details>

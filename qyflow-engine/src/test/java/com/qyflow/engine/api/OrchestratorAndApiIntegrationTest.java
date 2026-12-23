@@ -215,6 +215,74 @@ class OrchestratorAndApiIntegrationTest {
         }
     }
 
+    @Test void complexEnterpriseDemoWorkflowsExecuteAndBranchCleanly() throws Exception {
+        JsonNode workflows = json("GET", "/api/v1/workflows", null);
+        assertThat(workflows.findValuesAsText("id")).contains(
+                "demo-multi-agent-research",
+                "demo-ecommerce-aftersale",
+                "demo-sre-incident-triage",
+                "demo-code-pr-review",
+                "demo-diamond-fallback",
+                "demo-react-agent");
+
+        // 1. E-commerce aftersale: high amount (>500) takes ReAct fraud review + senior decision; skips fast refund
+        JsonNode highAmount = streamSummary(Map.of("workflowId", "demo-ecommerce-aftersale",
+                "inputs", Map.of("orderId", "ORD-1001", "amount", 1299, "issue", "外包装破损", "failDecision", false),
+                "maxConcurrency", 4));
+        assertThat(highAmount.path("status").asText()).isEqualTo("SUCCEEDED");
+        Map<String, String> highStatuses = nodeStatuses(highAmount);
+        assertThat(highStatuses.get("fraud_agent")).isEqualTo("SUCCEEDED");
+        assertThat(highStatuses.get("senior_decision")).isEqualTo("SUCCEEDED");
+        assertThat(highStatuses.get("manual_fallback")).isEqualTo("SKIPPED");
+        assertThat(highStatuses.get("fast_refund_api")).isEqualTo("SKIPPED");
+        assertThat(highStatuses.get("reply_writer")).isEqualTo("SUCCEEDED");
+
+        // 2. E-commerce aftersale: small amount (<=500) takes fast refund; skips ReAct & expert path
+        JsonNode lowAmount = streamSummary(Map.of("workflowId", "demo-ecommerce-aftersale",
+                "inputs", Map.of("orderId", "ORD-1002", "amount", 199, "issue", "拍错了申请退款"),
+                "maxConcurrency", 4));
+        assertThat(lowAmount.path("status").asText()).isEqualTo("SUCCEEDED");
+        Map<String, String> lowStatuses = nodeStatuses(lowAmount);
+        assertThat(lowStatuses.get("fast_refund_api")).isEqualTo("SUCCEEDED");
+        assertThat(lowStatuses.get("fraud_agent")).isEqualTo("SKIPPED");
+        assertThat(lowStatuses.get("senior_decision")).isEqualTo("SKIPPED");
+        assertThat(lowStatuses.get("reply_writer")).isEqualTo("SUCCEEDED");
+
+        // 3. SRE incident triage (P0): 3-way parallel diagnosis + P0 escalation
+        JsonNode sreP0 = streamSummary(Map.of("workflowId", "demo-sre-incident-triage",
+                "inputs", Map.of("service", "payment-gateway", "severity", "P0", "symptom", "P99 飙升", "failLogAgent", false),
+                "maxConcurrency", 4));
+        assertThat(sreP0.path("status").asText()).isEqualTo("SUCCEEDED");
+        Map<String, String> sreStatuses = nodeStatuses(sreP0);
+        assertThat(sreStatuses.get("perf_agent")).isEqualTo("SUCCEEDED");
+        assertThat(sreStatuses.get("logs_agent")).isEqualTo("SUCCEEDED");
+        assertThat(sreStatuses.get("log_fallback")).isEqualTo("SKIPPED");
+        assertThat(sreStatuses.get("change_audit")).isEqualTo("SUCCEEDED");
+        assertThat(sreStatuses.get("oncall_dispatch")).isEqualTo("SUCCEEDED");
+        assertThat(sreStatuses.get("end_p0")).isEqualTo("SUCCEEDED");
+        assertThat(sreStatuses.get("end_normal")).isEqualTo("SKIPPED");
+
+        // 4. Enterprise PR 4-way parallel code review
+        JsonNode prReview = streamSummary(Map.of("workflowId", "demo-code-pr-review",
+                "inputs", Map.of("repo", "qyflow/core-engine", "prId", "PR-418", "summary", "Redis Lua 优化", "blockOnHighRisk", false),
+                "maxConcurrency", 4));
+        assertThat(prReview.path("status").asText()).isEqualTo("SUCCEEDED");
+        Map<String, String> prStatuses = nodeStatuses(prReview);
+        assertThat(prStatuses.get("security_reviewer")).isEqualTo("SUCCEEDED");
+        assertThat(prStatuses.get("perf_reviewer")).isEqualTo("SUCCEEDED");
+        assertThat(prStatuses.get("style_reviewer")).isEqualTo("SUCCEEDED");
+        assertThat(prStatuses.get("end_approve")).isEqualTo("SUCCEEDED");
+        assertThat(prStatuses.get("end_block")).isEqualTo("SKIPPED");
+    }
+
+    private Map<String, String> nodeStatuses(JsonNode summary) {
+        Map<String, String> map = new HashMap<>();
+        for (JsonNode item : summary.path("timeline")) {
+            map.put(item.path("nodeId").asText(), item.path("status").asText());
+        }
+        return map;
+    }
+
     @Test void actuatorMetricsAndCorsAreAvailable() throws Exception {
         assertThat(json("GET", "/actuator/health", null).path("status").asText()).isEqualTo("UP");
         assertThat(json("GET", "/actuator/metrics", null).path("names").size()).isPositive();
