@@ -14,4 +14,5 @@ __pycache__/
 .settings/
 *.log
 logs/
+/qyflow-bench/results.json
 

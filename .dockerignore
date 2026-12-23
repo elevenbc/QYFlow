@@ -1,0 +1,9 @@
+.git
+**/target
+**/node_modules
+**/dist
+**/__pycache__
+**/.env
+**/.env.*
+**/*.log
+qyflow-bench/results.json

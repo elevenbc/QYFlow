@@ -1,0 +1,14 @@
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /build
+COPY qyflow-engine/pom.xml .
+RUN mvn -B dependency:go-offline
+COPY qyflow-engine/src ./src
+RUN mvn -B -DskipTests package
+
+FROM eclipse-temurin:21-jre-alpine
+RUN addgroup -S qyflow && adduser -S -G qyflow qyflow
+WORKDIR /app
+COPY --from=build /build/target/qyflow-engine.jar .
+USER qyflow
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "/app/qyflow-engine.jar"]

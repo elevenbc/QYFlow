@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="354" height="90" viewBox="0 0 354 90" role="img" aria-labelledby="title">
+  <title id="title">QYFlow</title>
+  <defs>
+    <linearGradient id="flow" x1="9" y1="20" x2="84" y2="68" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#flow)" stroke-width="4" stroke-linejoin="round">
+    <path d="M21 45 43 22l28 23-28 23Z" fill="none"/>
+    <path d="M28 45h36" stroke-linecap="round"/>
+    <g fill="url(#flow)" stroke="none">
+      <circle cx="18" cy="45" r="8"/>
+      <circle cx="43" cy="22" r="7"/>
+      <circle cx="43" cy="68" r="7"/>
+      <circle cx="74" cy="45" r="9"/>
+    </g>
+  </g>
+  <text x="104" y="64" fill="#5964E8" font-family="system-ui,Segoe UI,sans-serif" font-size="55" font-weight="750" letter-spacing="-2.7">QYFlow</text>
+</svg>

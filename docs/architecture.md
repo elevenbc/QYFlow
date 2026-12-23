@@ -1,0 +1,75 @@
+# QYFlow 系统架构
+
+QYFlow 将工作流定义、单次运行状态和模型调用账本分别持久化。两个引擎实例可接受同一已发布修订版的请求，并通过 Redis 共享 DSL 正文、模型租约和取消信号。
+
+```mermaid
+flowchart LR
+    UI["Studio / HTTP 客户端"] --> A["Engine A"]
+    UI --> B["Engine B"]
+    A <--> DB[("MySQL · DSL 修订 / 运行历史 / 账本")]
+    B <--> DB
+    A <--> R[("Redis · L2 / Lua 租约 / 取消总线")]
+    B <--> R
+    A --> M["OpenAI 兼容 SSE 上游"]
+    B --> M
+    A -->|"有界 SSE"| UI
+    B -->|"有界 SSE"| UI
+```
+
+## 不可变 DAG DSL 与统一调度
+
+草稿可更新，发布会分配单调递增的修订编号，并在 `wf_revision` 固化 JSON、SHA-256 摘要与发布时间。编译器校验节点和边标识、入口和出口、分支类型、可达性与无环性，构建拓扑顺序及入边和出边索引。运行支持指定修订、使用当前已发布版本或显式运行草稿。
+
+调度器以任务完成事件驱动，串行和并行共用同一协调循环。`maxConcurrency` 控制每次运行的在途节点数量，运行、节点、定时尝试及 SSE 写入各用有界执行器。每条边只从 `PENDING` 决议一次。正常边随成功节点激活，条件边依据结果选择，`ON_ERROR` 边随失败节点激活。汇合节点等待所有入边决议，只要至少一条入边为 `TAKEN` 就执行一次。无激活入边时节点变为 `SKIPPED`，跳过继续沿出边传播。
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> TAKEN: 源节点结果匹配边类型
+    PENDING --> SKIPPED: 分支未选中或上游跳过
+    PENDING --> SKIPPED: 运行终止后收尾
+    TAKEN --> [*]
+    SKIPPED --> [*]
+```
+
+原生 `AGENT_GRAPH` 节点在同一运行时承载工具白名单、步骤与调用预算、审批检查以及带轨迹的检查点。模型调用和普通 LLM 节点走同一准入与记账路径。压测中的 Agent 各执行一次模型综合，固定调用次数便于比较调度。
+
+## Caffeine / Redis 不可变修订缓存
+
+1. 读取工作流发布元数据以确定修订，使用 `workflowId:revision` 标识正文。
+2. 查询 JVM 内 Caffeine L1。权重按 JSON 的 UTF-8 字节计，过期时间可带抖动。未命中时可继续查 Redis L2，并用命中的 L2 正文填充 L1。
+3. 同一 JVM 的同键并发回源共享一个 future，跨键回源由信号量限流。L2 使另一个 JVM 可以复用已填充的正文。
+4. 发布和删除在事务提交后处理失效，删除 Redis 对应键并经 Pub/Sub 通知其他实例驱逐本地条目。失效会分离旧 flight，避免它重新填充缓存。每次运行从选定正文反序列化并编译执行计划。
+
+Actuator 提供 `qyflow.dsl.origin`、按 `layer` 和 `result` 标记的 `qyflow.dsl.cache.lookup`、`qyflow.dsl.cache.coalesced` 与 `qyflow.dsl.cache.l1.bytes`。
+
+## Redis Lua 模型准入与 MySQL 用量账本
+
+Redis 以池和租户两个 ZSET 表达在途租约。两个键共享模型池哈希标签。获取脚本用 Redis 服务端时间剔除过期成员，原子检查两个上限，并用同一租约 ID 写入两组。续约脚本验证租约仍有效后延长过期时间，释放脚本从两个 ZSET 移除成员。应用支持立即拒绝或有限轮询等待，Redis 不可用时默认关闭准入。
+
+拿到租约后才在 `wf_usage_ledger` 以 `runId:nodeId:attempt` 主键预占。重复预占阻止同一次尝试再次调用上游。记账更新受 `status = 'IN_FLIGHT'` 条件约束，有用量时进入 `SETTLED`，无输出失败时进入 `RELEASED`，已输出但缺失最终用量时进入 `PENDING_RECONCILE`。清理路径关闭租约。
+
+## 有界单写 SSE 与跨实例取消
+
+并发节点按单调序号产生事件。每个运行的 SSE 通道同时限制帧数和 UTF-8 字节数，写入使用专用线程池并保证同一连接只有一个写任务消费队列。网络断开或队列溢出会取消运行。终态帧在历史落库后发布，客户端收到终态即可按运行 ID 查询。
+
+```mermaid
+sequenceDiagram
+    participant C as Studio
+    participant A as Engine A
+    participant B as Engine B
+    participant R as Redis
+    participant M as 模型上游
+    C->>A: POST /api/v1/runs/stream
+    A->>M: 发起模型 SSE
+    M-->>A: Token
+    A-->>C: X-Run-Id 与运行事件
+    C->>B: POST /api/v1/runs/{runId}/cancel
+    B->>R: 写入取消标记并发布 runId
+    R-->>A: 分发取消信号
+    A->>M: 取消 HTTP 调用
+    A->>R: 释放池与租户租约
+    A-->>C: run_cancelled
+```
+
+Redis 取消标记保留 300 秒，可覆盖运行启动与广播交错时的检查。运行所在实例将取消向调度器、节点和 OkHttp 请求传播。完整的双实例验证见[压测报告](benchmark-report.md)。
