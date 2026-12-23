@@ -1,0 +1,17 @@
+target/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.iml
+.project
+.classpath
+.settings/
+*.log
+logs/
+

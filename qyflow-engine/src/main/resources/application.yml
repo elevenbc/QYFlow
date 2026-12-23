@@ -1,0 +1,39 @@
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:qyflow_engine}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=UTC
+    username: root
+    password: ${MYSQL_PASSWORD:123456}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema-mysql.sql
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+qyflow:
+  engine:
+    allow-loopback-tools: false
+    max-concurrency: 8
+    run-threads: 8
+    run-queue: 16
+    node-threads: 32
+    node-queue: 128
+    timed-threads: 32
+    timed-queue: 128
+    writer-threads: 8
+    writer-queue: 64
+    max-frames: 512
+    max-bytes: 4194304
+    default-timeout-ms: 60000
+    model-endpoint: ${OPENAI_BASE_URL:mock://local}
+    model-api-key: ${OPENAI_API_KEY:}
+    model-name: ${OPENAI_MODEL:gpt-4o-mini}
+

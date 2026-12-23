@@ -1,0 +1,37 @@
+CREATE TABLE IF NOT EXISTS wf_workflow (
+    id VARCHAR(128) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    description TEXT,
+    draft_json LONGTEXT NOT NULL,
+    published_revision INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP(3) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wf_revision (
+    workflow_id VARCHAR(128) NOT NULL,
+    revision INT NOT NULL,
+    spec_json LONGTEXT NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL,
+    PRIMARY KEY (workflow_id, revision),
+    FOREIGN KEY (workflow_id) REFERENCES wf_workflow(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS wf_run_history (
+    run_id VARCHAR(64) PRIMARY KEY,
+    workflow_id VARCHAR(128) NOT NULL,
+    revision INT NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    execution_mode VARCHAR(16) NOT NULL,
+    max_concurrency INT NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    ttft_ms BIGINT,
+    duration_ms BIGINT NOT NULL,
+    total_prompt_tokens BIGINT NOT NULL,
+    total_completion_tokens BIGINT NOT NULL,
+    timeline_json LONGTEXT NOT NULL,
+    output_text LONGTEXT,
+    error_message TEXT,
+    created_at TIMESTAMP(3) NOT NULL,
+    finished_at TIMESTAMP(3) NOT NULL
+);
+
